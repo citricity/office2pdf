@@ -222,19 +222,29 @@ fn test_text_box_run_baseline_preserves_positive_and_negative_offsets() {
 
     assert_eq!(paragraph.runs.len(), 5);
     assert_eq!(paragraph.runs[0].style.font_size, Some(18.0));
-    assert_eq!(paragraph.runs[1].style.font_size, Some(7.0));
-    assert_eq!(paragraph.runs[3].style.font_size, Some(7.0));
-    assert_eq!(
-        paragraph.runs[1].style.baseline_shift,
-        Some(BaselineShiftEm(3.0 / 7.0))
-    );
-    assert_eq!(
-        paragraph.runs[3].style.baseline_shift,
-        Some(BaselineShiftEm(-2.5 / 7.0))
-    );
+    // Two thirds of the size, moved by whole dots of a 600th of an inch.
+    let shifted = |run: &Run| {
+        let shift = run.style.baseline_shift.expect("a shifted run").0;
+        let size = run.style.font_size.expect("a size");
+        [size, shift * size].map(|points| (points * 1000.0).round() / 1000.0)
+    };
+    assert_eq!(shifted(&paragraph.runs[1]), [6.667, 3.0]);
+    assert_eq!(shifted(&paragraph.runs[3]), [6.667, -2.4]);
     assert!(paragraph.runs[0].style.baseline_shift.is_none());
     assert!(paragraph.runs[2].style.baseline_shift.is_none());
     assert!(paragraph.runs[4].style.baseline_shift.is_none());
+}
+
+#[test]
+fn raised_text_is_kerned_by_the_size_it_is_a_part_of() {
+    let kerned = |size: u32| {
+        let run =
+            format!(r#"<a:r><a:rPr sz="{size}" kern="1200" baseline="30000"/><a:t>AV</a:t></a:r>"#);
+        let style = run_style_for(&run);
+        style.pair_kerning.unwrap().applies_at(style.font_size)
+    };
+    assert!(kerned(1200));
+    assert!(!kerned(1100));
 }
 
 #[test]
@@ -271,11 +281,12 @@ fn test_with_master_page_2_keeps_the_raised_ordinal_as_a_separate_run() {
     assert_eq!(paragraph.runs.len(), 3);
     assert_eq!(paragraph.runs[0].text, "2");
     assert_eq!(paragraph.runs[1].text, "nd");
-    assert_eq!(paragraph.runs[1].style.font_size, Some(21.0));
-    assert_eq!(
-        paragraph.runs[1].style.baseline_shift,
-        Some(BaselineShiftEm(0.3 * 32.0 / 21.0))
-    );
+    let style = &paragraph.runs[1].style;
+    let (Some(size), Some(shift)) = (style.font_size, style.baseline_shift) else {
+        panic!("expected a raised run");
+    };
+    assert!((size - 64.0 / 3.0).abs() < 1e-9);
+    assert!((shift.0 * size - 0.3 * 32.0).abs() < 1e-9);
     assert_eq!(paragraph.runs[2].text, " page subtitle");
 }
 

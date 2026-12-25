@@ -1238,6 +1238,14 @@ pub(super) fn push_pptx_run_by_script(runs: &mut Vec<Run>, run: Run, theme: &The
 pub(super) fn push_pptx_run(runs: &mut Vec<Run>, mut run: Run) {
     // They have done their work, and tell apart runs that print alike.
     run.style.script_fonts = None;
+    // How a language writes numbers matters to tabs alone.
+    if let Some(previous) = runs.last_mut() {
+        if !run.text.contains('\t') {
+            run.style.number_marks = previous.style.number_marks;
+        } else if !previous.text.contains('\t') {
+            previous.style.number_marks = run.style.number_marks;
+        }
+    }
     if let Some(previous) = runs.last_mut()
         && previous.style == run.style
         && previous.href == run.href
@@ -1631,33 +1639,27 @@ pub(super) fn group_pptx_text_blocks(entries: Vec<PptxParagraphEntry>) -> Vec<Bl
     blocks
 }
 
-/// PowerPoint renders DrawingML baseline-shifted runs at two-thirds of their
-/// declared size, rounded to a whole point. Preserve their source baseline
-/// distance in points as the smaller visual size enters the IR.
+/// PowerPoint prints raised and lowered runs at two thirds of their size and
+/// moves them by whole dots of its 600 to the inch, upwards where that falls
+/// between two. Whether they are kerned goes by the size they are a part of.
 fn scale_pptx_baseline_shifted_runs(entry: &mut PptxParagraphEntry) {
-    const BASELINE_SHIFT_FONT_SCALE: f64 = 2.0 / 3.0;
+    const SCALE: f64 = 2.0 / 3.0;
+    const DOTS_PER_PT: f64 = 600.0 / 72.0;
 
     for run in &mut entry.paragraph.runs {
-        let Some(declared_font_size_pt) = run.style.font_size else {
-            continue;
-        };
-        let Some(BaselineShiftEm(baseline_shift_em)) = run
-            .style
-            .baseline_shift
-            .filter(|BaselineShiftEm(value)| *value != 0.0)
+        let style = &mut run.style;
+        let (Some(size), Some(BaselineShiftEm(shift))) = (style.font_size, style.baseline_shift)
         else {
             continue;
         };
-        let scaled_font_size_pt: f64 =
-            round_pptx_scaled_font_size(declared_font_size_pt, BASELINE_SHIFT_FONT_SCALE);
-        if scaled_font_size_pt <= 0.0 {
+        let scaled = size * SCALE;
+        if shift == 0.0 || scaled <= 0.0 {
             continue;
         }
-
-        run.style.font_size = Some(scaled_font_size_pt);
-        run.style.baseline_shift = Some(BaselineShiftEm(
-            baseline_shift_em * declared_font_size_pt / scaled_font_size_pt,
-        ));
+        let dots = (shift * size * DOTS_PER_PT - 1e-6).ceil();
+        style.pair_kerning = style.pair_kerning.map(|kerning| kerning.at_part_of(size));
+        style.font_size = Some(scaled);
+        style.baseline_shift = Some(BaselineShiftEm(dots / DOTS_PER_PT / scaled));
     }
 }
 
@@ -1732,6 +1734,9 @@ pub(super) fn extract_rpr_attributes(e: &quick_xml::events::BytesStart, style: &
     // other one, and its marks follow it.
     let language = |name| get_attr_str(e, name).map(|tag| crate::ir::LineLanguage::of_tag(&tag));
     let stated = language(b"lang");
+    if let Some(tag) = get_attr_str(e, b"lang") {
+        style.number_marks = Some(crate::ir::number_marks(&tag));
+    }
     if stated.is_none() || stated == Some(crate::ir::LineLanguage::Other) {
         style.line_language = language(b"altLang").or(stated).or(style.line_language);
     } else {

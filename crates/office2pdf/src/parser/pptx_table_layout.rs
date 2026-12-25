@@ -341,15 +341,6 @@ fn table_lines(
     let stated = |(row, column): (usize, usize), side: Side| {
         source.rows[row][column].lines[side as usize].as_ref()
     };
-    // PowerPoint always writes a shared line to both cells, and ignores one
-    // that only one of them states.
-    let shared = |cell, side: Side, neighbour: Option<_>, across: Side| {
-        let line = stated(cell, side);
-        match neighbour {
-            Some(neighbour) => stated(neighbour, across).and(line),
-            None => line,
-        }
-    };
     let place = |(row, column): (usize, usize)| {
         let stated = &source.rows[row][column];
         Place {
@@ -365,6 +356,8 @@ fn table_lines(
         StatedLine::Drawn(side, alpha) => Some((side.clone(), *alpha)),
         StatedLine::Hidden => None,
     };
+    // A shared line is the left or upper cell's; what the other one states for
+    // it is ignored, even where the first states nothing.
     // `vertical[line][row]` and `horizontal[line][column]`.
     let mut vertical = vec![vec![None; shape.rows]; shape.columns + 1];
     let mut horizontal = vec![vec![None; shape.columns]; shape.rows + 1];
@@ -377,7 +370,7 @@ fn table_lines(
             }
             vertical[line][row] = match before {
                 Some(cell) => drawn(
-                    shared(cell, Side::Right, after, Side::Left)
+                    stated(cell, Side::Right)
                         .or_else(|| format.edge(shape, place(cell), Side::Right, after.map(place))),
                 ),
                 None => after.and_then(|cell| {
@@ -396,19 +389,18 @@ fn table_lines(
             if before == after {
                 continue;
             }
-            horizontal[line][column] = match before {
-                Some(cell) => {
-                    drawn(shared(cell, Side::Bottom, after, Side::Top).or_else(|| {
+            horizontal[line][column] =
+                match before {
+                    Some(cell) => drawn(stated(cell, Side::Bottom).or_else(|| {
                         format.edge(shape, place(cell), Side::Bottom, after.map(place))
-                    }))
-                }
-                None => after.and_then(|cell| {
-                    drawn(
-                        stated(cell, Side::Top)
-                            .or_else(|| format.edge(shape, place(cell), Side::Top, None)),
-                    )
-                }),
-            };
+                    })),
+                    None => after.and_then(|cell| {
+                        drawn(
+                            stated(cell, Side::Top)
+                                .or_else(|| format.edge(shape, place(cell), Side::Top, None)),
+                        )
+                    }),
+                };
         }
     }
 

@@ -87,6 +87,7 @@ fn text_style_merge_from_all_none_source_preserves_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        number_marks: None,
         script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
@@ -131,6 +132,7 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        number_marks: None,
         script_fonts: None,
         highlight: Some(Color::new(0, 255, 0)),
         vertical_align: Some(VerticalTextAlign::Superscript),
@@ -165,6 +167,7 @@ fn text_style_merge_from_all_some_source_overwrites_target() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        number_marks: None,
         script_fonts: None,
         highlight: Some(Color::new(128, 128, 128)),
         vertical_align: Some(VerticalTextAlign::Subscript),
@@ -206,6 +209,7 @@ fn text_style_merge_from_partial_overlap() {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        number_marks: None,
         script_fonts: None,
         ..TextStyle::default()
     };
@@ -584,4 +588,27 @@ fn test_document_language_rejects_tags_typst_cannot_take() {
         DocumentLanguage::from_office_tag("es-419"),
         language("es", None)
     );
+}
+
+/// As Windows lists them: by region, by language, and as English otherwise.
+#[test]
+fn numbers_are_written_as_the_language_does() {
+    for (tag, marks) in [
+        ("en-US", ('.', ',')),
+        ("en-ZA", (',', '\u{A0}')),
+        ("de-DE", (',', '.')),
+        ("de_AT", (',', '\u{A0}')),
+        ("de-CH", ('.', '\u{2019}')),
+        ("fr-FR", (',', '\u{202F}')),
+        ("fr-CA", (',', '\u{A0}')),
+        ("es-MX", ('.', ',')),
+        ("es-ES_tradnl", (',', '.')),
+        ("sr-Cyrl-RS", (',', '.')),
+        ("ar-SA", ('.', ',')),
+        ("", ('.', ',')),
+        ("-", ('.', ',')),
+        ("\u{130}-x", ('.', ',')),
+    ] {
+        assert_eq!(number_marks(tag), marks, "{tag}");
+    }
 }

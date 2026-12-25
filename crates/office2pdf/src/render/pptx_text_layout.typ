@@ -137,11 +137,16 @@
   if letters == none { frags.last().at(0) } else { letters.at(0) }
 }
 
+// What of a number and its unit stays together where text runs backwards.
+#let o2p-in-word = regex("[\\p{L}\\p{N}%°]")
+#let o2p-letter = regex("\\p{L}")
+
 // The lines of a text in columns `w` wide. Needs a context.
 #let o2p-pptx-lines(styles, w, paras, wrap) = {
-  // Letters keep to eighths of a point, spaced ones to the printer's dots.
-  let snap(advance, st) = if st.t == 0 { calc.round(advance * 8) / 8 } else { calc.round(advance / o2p-dot) * o2p-dot }
-  let eps = 0.02
+  // Letters keep to eighths of a point, to which any spacing adds as it is.
+  let snap(advance, st) = calc.round(advance * 8) / 8
+  let eps = 0.004
+  let digits = ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
   // Width of each item, and the tracking that sets its glyphs on the grid.
   let chars = (:)
   let widths = ()
@@ -237,7 +242,6 @@
     widths.push(row)
   }
 
-  let seg-x(kind, pos, prev, width) = if kind == 1 { calc.max(prev, pos - width / 2) } else if kind == 2 { calc.max(prev, pos - width) } else { pos }
 
   let lines = ()
   let after = 0
@@ -270,6 +274,15 @@
     chains = chains.rev()
     related = related.rev()
     let limit = w - p.mr
+    // A line's room ends on an eighth of a point.
+    let edge = if wrap { calc.floor((limit + eps) * 8) / 8 + eps } else { limit }
+    // Where text of a width starts after a tab: at the stop, around it (1), up
+    // to it (2) or with its number there (4). Text that would cross the edge of
+    // the box moves back as far as the text before it.
+    let seg-x(kind, pos, prev, width) = if kind == 0 { pos } else {
+      let x = pos - if kind == 1 { width / 2 } else if kind == 2 { width } else { 0 }
+      calc.max(prev, if wrap { calc.min(x, edge - eps - width) } else { x })
+    }
     let natural = p.at("natural", default: false)
     // No indent starts a line outside its box.
     let first = calc.max(p.ml + p.ind, 0)
@@ -321,13 +334,13 @@
           let st = styles.at(it.at(1))
           if k == 3 {
             end = 2
-            if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.z }
-            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z) }
+            if frags.len() == 0 and size == 0 { asc = st.a; desc = st.d; size = st.l }
+            if it.at(3) == 1 { asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l) }
             i += 1
           } else if k == 1 {
             frags.push((it.at(1), it.at(2), ws.at(i), true, it.at(5)))
             cur += ws.at(i).at(0)
-            asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+            asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
             i += 1
           } else if k == 2 {
             let x = seg-x(kind, pos, prev, cur) + cur
@@ -342,10 +355,52 @@
               prev = x
               pos = stop.at(0)
               kind = stop.at(1)
+              if kind == 3 and it.at(2) == "" { kind = 2 }
+              if kind == 3 {
+                // Its first number has the decimal sign, or its end, at the stop.
+                let (decimal, group) = it.at(2).clusters()
+                let inner = digits + (group,) + if group == "\u{a0}" { (" ",) } else { () }
+                // A number runs from left to right in any paragraph: how wide
+                // the text is before it, and what is left of it after the sign.
+                let (before, start, point, rest, open) = (0, 0, none, 0, 0)
+                let digit = false
+                let ended = false
+                let over = false
+                for j in range(i + 1, items.len()) {
+                  let next = items.at(j)
+                  if next.at(0) > 1 or over { break }
+                  let text = next.at(2)
+                  if not digit and point == none and not p.rtl and not text.contains(decimal) and not text.contains(regex("[0-9]")) {
+                    before += ws.at(j).at(0)
+                    continue
+                  }
+                  let st = styles.at(next.at(1))
+                  for c in text.clusters() {
+                    let a = calc.max(snap(o2p-advance(c, chars.at(str(next.at(1)) + c, default: 0), st), st) + st.t, 0)
+                    // Digits have the direction of a number, whatever is beside them.
+                    let turned = p.rtl and next.at(5) and c.match(o2p-letter) != none
+                    if point == none {
+                      ended = digit and c != decimal and c not in inner
+                      if c == decimal or ended { point = before }
+                    }
+                    if point == none {
+                      digit = digit or c in digits
+                      before += a
+                      if p.rtl and (turned or c not in inner and c.match(o2p-in-word) == none) { start = before }
+                    } else {
+                      if not p.rtl or turned or next.at(0) == 1 { over = true; break }
+                      open += a
+                      if c.match(o2p-in-word) != none { rest = open }
+                    }
+                  }
+                }
+                if p.rtl and (point == none and digit or ended or rest > 0) { point = start + rest }
+                (kind, pos) = if point == none { (2, pos) } else { (4, pos - point) }
+              }
               frags = ()
               cur = 0
               vis = 0
-              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
               i += 1
             }
           } else {
@@ -372,7 +427,7 @@
             j = end-of-chain
             let lead = if frags.len() > 0 { leads.at(pi).at(str(i), default: 0) } else { 0 }
             need += lead
-            let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= limit + eps
+            let fits(width) = not wrap or seg-x(kind, pos, prev, cur + width) + cur + width <= edge
             let take = none
             if i < long-end or not fits(need) {
               if i >= long-end and not it.at(4) and (cur > 0 or segs.len() > int(marked)) {
@@ -384,6 +439,9 @@
                   let part = ""
                   let used = 0
                   let full = false
+                  // The letter before, and what kerning takes back to it.
+                  let before = none
+                  let kern = 0
                   // A word may be broken over many lines: its letters are told
                   // apart once, and each line only looks at its own.
                   if letters-of != i { (letters, letters-of, letters-from) = (o2p-parts(st, it.at(2)), i, 0) }
@@ -392,9 +450,21 @@
                       let key = str(it.at(1)) + c
                       if key not in chars { chars.insert(key, if st.u { st.r } else { measure((st.i)(c)).width / 1pt }) }
                       let a = calc.max(snap(o2p-advance(c, chars.at(key), st), st) + st.t, 0)
-                      if not fits(used + a) and (cur != 0 or part != "") { full = true; break }
+                      kern = 0
+                      if before != none and ws.at(i).len() == 2 and not (st.u or st.c or st.e == true) {
+                        let key = str(it.at(1)) + before + "|" + c
+                        kern = chars.at(key, default: none)
+                        if kern == none {
+                          kern = measure((st.i)(before + c)).width / 1pt - chars.at(str(it.at(1)) + before) - chars.at(str(it.at(1)) + c) - st.t
+                          // More than that is no kerning, but letters joined.
+                          if calc.abs(kern) > 0.25 * st.z { kern = 0 }
+                          chars.insert(key, kern)
+                        }
+                      }
+                      if not fits(used + kern + a) and (cur != 0 or part != "") { full = true; break }
                       part += c
-                      used += a
+                      used += kern + a
+                      before = c
                       letters-from += 1
                     }
                     if full { break }
@@ -403,7 +473,7 @@
                   if part == "" {
                     end = 1
                   } else if rest != "" {
-                    let left = ws.at(i).at(0) - used
+                    let left = ws.at(i).at(0) - used - if full { kern } else { 0 }
                     if st.c {
                       // Letters are not as wide alone as joined. How wide a
                       // rest is that fills more lines yet does not matter.
@@ -427,7 +497,7 @@
               if m.len() > 3 { tall = calc.max(tall, m.at(2) + 0.15 * st.z); deep = calc.max(deep, m.at(3)) }
               cur += m.at(0)
               vis = cur
-              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.z)
+              asc = calc.max(asc, st.a); desc = calc.max(desc, st.d); size = calc.max(size, st.l)
               if take != none { end = 1 } else { i += 1 }
             }
           }
@@ -638,22 +708,31 @@
   let eps = 0.02
   let column-gap = gap
 
-  // Columns: filled one after another, or evenly when that needs too many.
+  // Columns are filled one after another. Where the box is too low for that,
+  // they become as high as it takes to share the lines, and higher by a share
+  // of those left over until none are.
   let col-lines = (lines,)
   if cols > 1 {
-    let split = ()
-    let col = ()
-    let y = 0
-    for l in lines {
-      if col.len() > 0 and y + l.before + l.adv > h + eps { split.push(col); col = (); y = 0 }
-      y += l.before + l.adv
-      col.push(l)
+    let split(height) = {
+      let first = 0
+      let y = 0
+      for (i, l) in lines.enumerate() {
+        let need = l.adv + if i > first or l.outer { l.before } else { 0 }
+        if i > first and y + need > height + eps { (lines.slice(first, i),); first = i; y = 0; need = l.adv + if l.outer { l.before } else { 0 } }
+        y += need
+      }
+      (lines.slice(first),)
     }
-    split.push(col)
-    if split.len() > cols {
-      split = lines.chunks(calc.ceil(lines.len() / cols))
+    col-lines = split(h)
+    let height = h
+    for turn in range(60) {
+      if col-lines.len() <= cols { break }
+      let share = o2p-pptx-height(lines) / cols
+      let left = o2p-pptx-height(col-lines.slice(cols).join()) / cols
+      height = if turn == 0 and share > h { share } else { height + left * calc.max(turn - 20, 1) }
+      col-lines = split(height)
     }
-    col-lines = split
+    if col-lines.len() > cols { col-lines = lines.chunks(calc.ceil(lines.len() / cols)) }
   }
   let total = calc.max(..col-lines.map(o2p-pptx-height))
   let head = if anchor == 1 { (h - total) / 2 } else if anchor == 2 { h - total } else { 0 }
@@ -704,8 +783,9 @@
             if gaps > 0 { gap = (room - ease * lack) / gaps } else { x += room / 2 }
           } else if spaces.len() > 0 {
             extra = room / spaces.map(f => f.at(1).len()).sum()
-          } else {
-            // Nothing can give: the text stands in the middle.
+          } else if l.fi == 2 {
+            // Nothing can give: distributed text stands in the middle, and
+            // justified text where it starts.
             x += room / 2
           }
         }

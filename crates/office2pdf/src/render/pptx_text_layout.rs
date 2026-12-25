@@ -16,8 +16,9 @@
 //! - `lnSpc` changes the advance and keeps the descent, but the baseline is
 //!   never higher than three quarters of the advance; above 100% it is
 //!   exactly there. The last line ends at its plain descent.
-//! - It prints at 600 dots an inch: a baseline's seat in its line, the place
-//!   and thickness of a rule and the spacing of letters are whole dots.
+//! - It prints at 600 dots an inch: a baseline's seat in its line and the
+//!   place and thickness of a rule are whole dots. Letters are whole eighths of a
+//!   point wide, before any spacing.
 //! - The first paragraph's space before and the last one's space after are
 //!   dropped; between paragraphs the two add up.
 //! - Lines are filled greedily. They break after a space, a hyphen and a dash
@@ -28,6 +29,11 @@
 //!   the hanging indent.
 //! - A right-to-left paragraph is laid out from the right edge, `marL` on the
 //!   right; `algn` still names the side of the page.
+//! - A line holds what is no wider than its room, which ends on the last whole
+//!   eighth of a point.
+//! - A decimal tab lines up the point (or the comma, in a language that writes
+//!   one) of the text up to the next tab, else the end of its first number,
+//!   else its end.
 //! - Overflowing text keeps its anchor: centred text overflows both ways,
 //!   bottom-anchored text upwards.
 
@@ -54,9 +60,6 @@ const SMALL_CAPS_SCALE: f64 = 0.8;
 /// finite: PowerPoint itself stops at 4000pt text and 56 inch slides.
 const MAX_FONT_SIZE_PT: f64 = 4_000.0;
 const MAX_LENGTH_PT: f64 = 100_000.0;
-
-/// PowerPoint prints on a grid of 600 dots an inch.
-const DOT_PT: f64 = 0.12;
 
 /// The distance of tab stops a paragraph does not state.
 const DEFAULT_TAB_PT: f64 = 72.0;
@@ -458,6 +461,9 @@ pub(super) struct Styles<'a> {
     rules: Vec<RuleKey>,
     /// Whether a line is as high as its fonts are.
     natural_lines: bool,
+    /// How many times as large as its letters the text at hand counts in the
+    /// height of its line.
+    line_scale: f64,
     ctx: &'a mut GenCtx,
 }
 
@@ -479,6 +485,7 @@ impl<'a> Styles<'a> {
             source: String::new(),
             seen: HashMap::new(),
             count: 0,
+            line_scale: 1.0,
             rules: Vec::new(),
             natural_lines: false,
             ctx,
@@ -497,8 +504,9 @@ impl<'a> Styles<'a> {
         let size = font_size(style);
         let _ = writeln!(
             self.source,
-            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none, l: {}),",
             number(size * MARKER_PICTURE_EM),
+            number(size),
             number(size),
         );
         self.added()
@@ -510,11 +518,12 @@ impl<'a> Styles<'a> {
         let paint = style.color.as_ref().map_or("black".to_string(), rgb);
         let _ = writeln!(
             self.source,
-            "(i: it => box(width: {}pt, height: 0pt, place(bottom + left, dx: {}pt, dy: {}pt, {})), o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
+            "(i: it => box(width: {}pt, height: 0pt, place(bottom + left, dx: {}pt, dy: {}pt, {})), o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none, l: {}),",
             number(bullet.advance * size),
             number(bullet.left * size),
             number(-bullet.bottom * size),
             bullet.typst(size, &paint),
+            number(size),
             number(size),
         );
         self.added()
@@ -593,9 +602,7 @@ impl<'a> Styles<'a> {
         {
             style.bold = None;
         }
-        // Letter spacing is a whole number of the printer's dots.
-        let spacing = (run.style.letter_spacing.unwrap_or(0.0) / DOT_PT).round() * DOT_PT;
-        style.letter_spacing = (spacing != 0.0).then_some(spacing);
+        let spacing = style.letter_spacing.unwrap_or(0.0);
         let mut advance = 1.0;
         // PowerPoint thickens no text that it paints as a shape.
         let is_plain: bool = style.color_alpha.is_none_or(|alpha| alpha >= 1.0)
@@ -681,7 +688,8 @@ impl<'a> Styles<'a> {
             "hide".to_string()
         };
         let mut size = size;
-        let (mut ascent, mut descent) = (ascent * size, descent * size);
+        let line_size = size * self.line_scale;
+        let (mut ascent, mut descent) = (ascent * line_size, descent * line_size);
         let cell = match upright {
             UprightCharacters::All => {
                 let cell = Cell::stacked(measured, size);
@@ -711,7 +719,7 @@ impl<'a> Styles<'a> {
             format!("{hide}(text({params}{separator}it))")
         };
         let written = format!(
-            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),\n",
+            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}, l: {}),\n",
             wrappers.concat(),
             "]".repeat(wrappers.len()),
             number(ascent),
@@ -730,6 +738,7 @@ impl<'a> Styles<'a> {
                 "false"
             },
             narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
+            number(if cell.height > 0.0 { size } else { line_size }),
             z = number(size),
         );
         // Text in one style prints alike, whatever the runs say.
@@ -1007,7 +1016,7 @@ fn shares_of(family: &str, natural_lines: bool) -> (f64, f64) {
 /// link of 1 joins a word to the item before, of 2 prints a hyphen if the line
 /// breaks between them and of 3 joins it past the end of the line if need be;
 /// a word that splits fills the line it does not fit. A line break of link 1
-/// is as high as text. Kind 0 is a word, 1
+/// is as high as text, a tab of link 1 lines decimals up at a comma. Kind 0 is a word, 1
 /// spaces, 2 a tab, 3 a line break, 4 the marker and 5 a part of an equation,
 /// whose text is Typst maths. A last field says whether
 /// the item runs from right to left.
@@ -1028,6 +1037,8 @@ struct Items<'a, 'b> {
     right_to_left: bool,
     /// The direction of the item at hand.
     backwards: bool,
+    /// Whether the paragraph holds anything a decimal tab lines up.
+    has_numbers: bool,
 }
 
 impl Items<'_, '_> {
@@ -1101,6 +1112,9 @@ impl Items<'_, '_> {
         let directions = std::mem::take(&mut self.directions);
         let mut start = 0;
         let is_small = |character: char| character.is_lowercase();
+        // Raised and lowered text is small already.
+        let is_shifted = (run.style.baseline_shift)
+            .is_some_and(|crate::ir::BaselineShiftEm(shift)| shift != 0.0);
         while let Some(first) = run.text[start..].chars().next() {
             let end = run.text[start..]
                 .find(|character| is_small(character) != is_small(first))
@@ -1113,10 +1127,16 @@ impl Items<'_, '_> {
                 &run.text[start..end],
                 directions.get(before..).unwrap_or_default(),
             );
-            if is_small(first) {
-                part.style.font_size = Some(font_size(&run.style) * SMALL_CAPS_SCALE);
+            if is_small(first) && !is_shifted {
+                let size = font_size(&run.style);
+                part.style.font_size = Some(size * SMALL_CAPS_SCALE);
+                part.style.pair_kerning =
+                    (run.style.pair_kerning).map(|kerning| kerning.at_part_of(size));
+                // Its line stays as high as capitals would make it.
+                self.styles.line_scale = 1.0 / SMALL_CAPS_SCALE;
             }
             self.plain(&part);
+            self.styles.line_scale = 1.0;
             start = end;
         }
     }
@@ -1210,8 +1230,15 @@ impl Items<'_, '_> {
                     let style = self.styles.index(run, "", self.upright);
                     // Unlike `a:br`, a line feed in the text counts for its line.
                     let counts = matches!(character, '\n' | '\r');
+                    // A decimal tab goes by the marks of its language.
+                    let (decimal, group) = run.style.number_marks.unwrap_or(('.', ','));
+                    let marks = if kind == 2 && self.has_numbers {
+                        format!("{decimal}{group}")
+                    } else {
+                        String::new()
+                    };
                     let join = if counts { Join::Kept } else { Join::Free };
-                    self.item(kind, style, "", join, false);
+                    self.item(kind, style, &marks, join, false);
                     self.breaks.gap();
                     self.breakable = true;
                 }
@@ -1555,7 +1582,8 @@ fn write_paragraph(
         let kind = match stop.alignment {
             TabAlignment::Left => 0,
             TabAlignment::Center => 1,
-            TabAlignment::Right | TabAlignment::Decimal => 2,
+            TabAlignment::Right => 2,
+            TabAlignment::Decimal => 3,
         };
         let _ = write!(tabs, "({}, {kind}),", number(stop.position));
     }
@@ -1629,6 +1657,10 @@ pub(super) fn paragraphs_source(
             breaks: LineBreaks::new(paragraph.style.line_break_rules),
             following: None,
             hyphenated: false,
+            has_numbers: paragraph.runs.iter().any(|run| {
+                let (decimal, _) = run.style.number_marks.unwrap_or(('.', ','));
+                (run.text.chars()).any(|c| c.is_ascii_digit() || c == decimal)
+            }),
             directions: Vec::new(),
             right_to_left,
             backwards: right_to_left,

@@ -719,6 +719,16 @@ fn justified_lines_reach_the_edge_but_the_last_does_not() {
 }
 
 #[test]
+fn a_justified_line_of_one_word_stays_where_it_starts() {
+    let lines = Text::new(&["m mmmmmmmm mm mm"])
+        .size(advance("mmmmmmmm", 20.0) + 1.0, 200.0)
+        .style(|style| style.alignment = Some(Alignment::Justify))
+        .lines();
+    assert_near(lines[0].1, 0.0);
+    assert_near(lines[1].1, 0.0);
+}
+
+#[test]
 fn the_first_line_of_every_justified_bullet_reaches_the_edge() {
     let width = 30.0 + advance("m m m", 20.0) + 6.0;
     let glyphs = Text::new(&["m m m m", "m m m m"])
@@ -797,6 +807,33 @@ fn text_continues_in_the_next_column() {
     assert_near(lines[2].y, lines[0].y);
 }
 
+/// As many lines as PowerPoint put into each column of boxes too low for them.
+#[test]
+fn columns_too_low_for_their_text_grow_until_they_hold_it() {
+    let columns = |count: u8, height: f64, sizes: &[f64]| {
+        let paragraphs = sizes.iter().map(|size| vec![run("x", FACE, *size)]);
+        let glyphs = Text::of(paragraphs.collect())
+            .size(300.0, height)
+            .body(|body| body.columns = count.into())
+            .glyphs();
+        let mut lines = vec![0; usize::from(count)];
+        for glyph in glyphs {
+            lines[((glyph.x - LEFT) / 300.0 * f64::from(count)).round() as usize] += 1;
+        }
+        lines
+    };
+    assert_eq!(columns(2, 60.0, &[12.0; 11]), [6, 5]);
+    let sizes = [
+        18.0, 28.0, 12.0, 12.0, 8.0, 12.0, 12.0, 12.0, 12.0, 18.0, 12.0, 12.0, 8.0, 8.0, 28.0,
+    ];
+    assert_eq!(columns(3, 40.0, &sizes), [5, 6, 4]);
+    assert_eq!(columns(2, 40.0, &[12.0, 12.0, 12.0, 12.0, 60.0]), [4, 1]);
+    // One line far higher than the rest still ends.
+    let mut sizes = vec![1.0; 300];
+    sizes.extend([90.0, 90.0, 90.0]);
+    assert_eq!(columns(3, 1.0, &sizes).iter().sum::<usize>(), 303);
+}
+
 #[test]
 fn vertical_text_reads_down_from_the_right_edge() {
     let glyphs = Text::new(&["ab", "cd"])
@@ -835,12 +872,215 @@ fn a_tab_goes_to_the_margin_then_to_the_stops() {
 }
 
 #[test]
+fn small_capitals_are_kerned_by_the_size_of_their_run_and_shrink_only_once() {
+    let last = |change: &dyn Fn(&mut TextStyle)| {
+        let mut run = run("avavav", FACE, 12.0);
+        run.style.small_caps = Some(true);
+        change(&mut run.style);
+        let glyphs = Text::of(vec![vec![run]]).glyphs();
+        (glyphs[5].x - LEFT, glyphs[5].size)
+    };
+    let kerned_from = |points| {
+        last(&|style: &mut TextStyle| {
+            style.pair_kerning = Some(PairKerning::AtOrAbovePt(points));
+        })
+        .0
+    };
+    assert!(kerned_from(12.0) < kerned_from(12.5) - 1.0);
+    let raised = last(&|style: &mut TextStyle| {
+        style.baseline_shift = Some(crate::ir::BaselineShiftEm(0.3));
+    });
+    assert_near(raised.1, 12.0);
+}
+
+#[test]
+fn a_line_of_small_letters_is_as_high_as_its_capitals_would_be() {
+    let mut run = run("no capital", FACE, 20.0);
+    run.style.small_caps = Some(true);
+    let lines = Text::of(vec![vec![run.clone()], vec![run]]).lines();
+    let first = ascent(FACE, 20.0);
+    assert_baselines(&lines, &[first, first + 24.0]);
+}
+
+#[test]
+fn a_word_broken_between_letters_is_kerned() {
+    let first_line = |kerning| {
+        let mut run = run(&"AV".repeat(30), FACE, 20.0);
+        run.style.pair_kerning = Some(kerning);
+        let lines = Text::of(vec![vec![run]]).lines();
+        lines[0].0.len()
+    };
+    let kerned = first_line(PairKerning::AtOrAbovePt(1.0));
+    assert!(kerned > first_line(PairKerning::Never));
+}
+
+#[test]
+fn a_decimal_tab_lines_up_the_point_or_the_end_of_the_number() {
+    // Where the text after the tab starts, before the stop at 150.
+    let before = |runs: &[&str], language: &str| {
+        let first = runs[0].find('\t').unwrap();
+        let mut runs: Vec<Run> = runs.iter().map(|text| run(text, FACE, 20.0)).collect();
+        for run in &mut runs {
+            run.style.number_marks = Some(crate::ir::number_marks(language));
+        }
+        let glyphs = Text::of(vec![runs])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 150.0,
+                    alignment: TabAlignment::Decimal,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs();
+        150.0 - (glyphs[first].x - LEFT)
+    };
+    for (text, part) in [
+        ("12.75", "12"),
+        ("1,284.50", "1,284"),
+        ("310", "310"),
+        ("10%", "10"),
+        ("no. 5", "no"),
+        ("abc", "abc"),
+        ("5,5 m", "5,5"),
+    ] {
+        assert_near(
+            before(&[&format!("a\t{text}")], "en-US"),
+            advance(part, 20.0),
+        );
+    }
+    assert_near(before(&["a\t1.234,75"], "de-DE"), advance("1.234", 20.0));
+    // Only the grouping sign of the language stands within a number.
+    for (text, part, language) in [
+        ("1.234,75", "1", "fr-FR"),
+        ("1\u{202F}234,75", "1\u{202F}234", "fr-FR"),
+        ("1\u{A0}234,75", "1", "fr-FR"),
+        ("1\u{A0}234,75", "1\u{A0}234", "sv-SE"),
+        ("1 234,75", "1 234", "sv-SE"),
+        ("1 234.75", "1", "en-US"),
+    ] {
+        let width = part.chars().map(|c| advance(&c.to_string(), 20.0));
+        assert_near(before(&[&format!("a\t{text}")], language), width.sum());
+    }
+    // The number may go on in another run, and ends at the next tab.
+    assert_near(before(&["a\t12", "34.5"], "en-US"), advance("1234", 20.0));
+    assert_near(before(&["a\t12\t3.5"], "en-US"), advance("12", 20.0));
+    // The text before leaves no room for all of it.
+    assert_near(
+        before(&["mmmmmmmmm\t1234567890.5"], "en-US"),
+        150.0 - advance("mmmmmmmmm", 20.0),
+    );
+}
+
+#[test]
+fn text_after_a_tab_moves_back_from_the_edge_until_it_fits() {
+    let lines = |alignment: TabAlignment, text: &str| {
+        Text::new(&[text])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 280.0,
+                    alignment,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .lines()
+    };
+    for alignment in [TabAlignment::Decimal, TabAlignment::Center] {
+        let printed = lines(alignment, "a\t12 apples and pears");
+        assert_eq!(texts(printed.clone()), ["a12applesandpears"]);
+        let glyphs = Text::new(&["a\t12 apples and pears"])
+            .style(|style| {
+                style.tab_stops = Some(vec![TabStop {
+                    position: 280.0,
+                    alignment,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs();
+        let first = glyphs.iter().find(|glyph| glyph.character == "1");
+        let width = advance("12", 20.0)
+            + ["apples", "and", "pears"]
+                .map(|word| advance(" ", 20.0) + advance(word, 20.0))
+                .iter()
+                .sum::<f64>();
+        let end = first.expect("printed").x - LEFT + width;
+        assert!((299.8..=300.05).contains(&end), "{end}");
+    }
+    // Only what is wider than all the room after the text before it wraps.
+    let long = lines(
+        TabAlignment::Decimal,
+        "aaaa\t12 apples and pears and lemons and plums",
+    );
+    assert_eq!(long.len(), 2);
+}
+
+/// Measured in PowerPoint: a number runs from left to right in a paragraph
+/// that does not, and its point stands at the stop all the same.
+#[test]
+fn a_decimal_tab_lines_up_numbers_from_right_to_left_too() {
+    let glyphs = |text: &str| {
+        Text::new(&[text])
+            .style(|style| {
+                style.direction = Some(crate::ir::TextDirection::Rtl);
+                style.alignment = Some(Alignment::Right);
+                style.tab_stops = Some(vec![TabStop {
+                    position: 150.0,
+                    alignment: TabAlignment::Decimal,
+                    leader: crate::ir::TabLeader::None,
+                }]);
+            })
+            .glyphs()
+    };
+    let x_of = |text: &str, character: &str| {
+        let glyphs = glyphs(text);
+        let glyph = glyphs.iter().find(|glyph| glyph.character == character);
+        glyph.expect("printed").x - LEFT
+    };
+    // What comes before the point ends at the stop.
+    for (text, before) in [("\t1.5", "1"), ("\t1.2345", "1"), ("\t1234.5", "1234")] {
+        assert_near(x_of(text, "1"), 150.0 - advance(before, 20.0));
+    }
+    // A number without one ends there.
+    assert_near(x_of("\t12", "1"), 150.0 - advance("12", 20.0));
+}
+
+/// Letters drawn one by one are not kerned, so nor is what they measure.
+#[test]
+fn a_tightly_spaced_word_broken_between_letters_stays_in_its_line() {
+    let mut tight = run(&"AVAVAVilVAVATo".repeat(5), FACE, 20.0);
+    tight.style.pair_kerning = Some(PairKerning::AtOrAbovePt(1.0));
+    tight.style.letter_spacing = Some(-6.0);
+    let glyphs = Text::of(vec![vec![tight]]).size(80.0, 400.0).glyphs();
+    for glyph in &glyphs {
+        let packed = (advance(&glyph.character, 20.0) - 6.0).max(0.0);
+        assert!(glyph.x - LEFT + packed <= 80.05, "{}", glyph.x - LEFT);
+    }
+}
+
+#[test]
+fn a_lines_room_ends_on_an_eighth_of_a_point() {
+    let width = advance("mm", 20.0) + advance(" ", 20.0) + advance("mm", 20.0);
+    let count = |more: f64, margin: f64| {
+        Text::new(&["mm mm"])
+            .style(|style| style.indent_left = Some(margin))
+            .size(width + margin + more, 200.0)
+            .lines()
+            .len()
+    };
+    assert_eq!(count(0.0, 0.0), 1);
+    assert_eq!(count(-0.015, 0.0), 2);
+    // 7.2 more reach an eighth .05 further on.
+    assert_eq!(count(0.03, 7.2), 2);
+    assert_eq!(count(0.06, 7.2), 1);
+}
+
+#[test]
 fn hostile_numbers_still_give_a_page() {
     for value in [f64::NAN, f64::INFINITY, -1e300, 1e300, 0.0] {
         let glyphs = Text::new(&["ab cd\tef", "mmmmmmmmmmmmmmmm"])
             .style(|style| {
                 style.indent_left = Some(value);
                 style.indent_first_line = Some(value);
+                style.indent_right = Some(value);
                 style.space_before = Some(value);
                 style.line_spacing = Some(LineSpacing::Proportional(value));
                 style.default_tab_stop_pt = Some(value);
@@ -1103,7 +1343,7 @@ fn check_layout(checks: &str) {
         "{LAYOUT_FUNCTION}\n\
          #let style(spaced) = (i: it => text(font: \"{FACE}\", size: 20pt, tracking: spaced * 1pt, it), o: it => it, \
            z: 20, a: 18, d: 6, t: spaced, k: false, u: false, r: 0, b: 0, x: 0, c: true, e: false, w: 1, \
-           v: none, ru: none, rs: none)\n\
+           v: none, ru: none, rs: none, l: 20)\n\
          #let word(t) = (0, 0, t, 0, true, false)\n\
          #let para(..items) = (al: 0, fi: 0, rtl: false, ml: 0, ind: 0, mr: 0, bef: 0, aft: 0, outer: false, \
            sp: (0, 1), dtab: 72, tabs: (), mz: 20, ma: 0.9, md: 0.3, items: items.pos())\n\
@@ -1257,7 +1497,7 @@ fn dots(length: f64) -> f64 {
 }
 
 #[test]
-fn spaced_letters_keep_to_the_printers_dots() {
+fn letter_spacing_adds_to_the_grid_of_the_letters_as_it_is() {
     let next_x = |spacing: f64| {
         let mut spaced = run("aaaa", FACE, 20.0);
         spaced.style.letter_spacing = Some(spacing);
@@ -1265,8 +1505,9 @@ fn spaced_letters_keep_to_the_printers_dots() {
         let next = glyphs.iter().find(|glyph| glyph.character == "b");
         next.expect("printed").x - LEFT
     };
-    assert_near(next_x(0.05), advance("aaaa", 20.0));
-    assert_near(next_x(0.2), 4.0 * (dots(advance("a", 20.0)) + 0.24));
+    assert_near(next_x(0.05), advance("aaaa", 20.0) + 0.2);
+    assert_near(next_x(0.2), advance("aaaa", 20.0) + 0.8);
+    assert_near(next_x(-0.55), advance("aaaa", 20.0) - 2.2);
 }
 
 #[test]
@@ -1274,7 +1515,7 @@ fn no_spacing_takes_a_letter_back_past_the_one_before() {
     let mut tight = run("mi", FACE, 20.0);
     tight.style.letter_spacing = Some(-10.0);
     let glyphs = Text::of(vec![vec![tight, run("b", FACE, 20.0)]]).glyphs();
-    let after_m = dots(advance("m", 20.0)) - dots(10.0);
+    let after_m = advance("m", 20.0) - 10.0;
     assert!(after_m > 0.0 && advance("i", 20.0) < 10.0);
     assert_near(glyphs[1].x - LEFT, after_m);
     assert_near(glyphs[2].x - LEFT, after_m);

@@ -421,6 +421,7 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
         glyph_outline: None,
         effects: None,
         line_language: None,
+        number_marks: None,
         script_fonts: None,
         highlight: rp
             .get("highlight")
