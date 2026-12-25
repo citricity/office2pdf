@@ -876,6 +876,17 @@ fn test_layout_placeholder_custom_geometry_shapes_the_inherited_fill() {
 
     assert_is_the_triangle(shape_kind_of_fill(page, Color::new(0x32, 0xB5, 0xDF)));
     assert!(page_text(page).contains("Hello"));
+    // The text keeps to the rectangle the path states, here all of it.
+    let (width, no_wrap) = page
+        .elements
+        .iter()
+        .find_map(|element| match &element.kind {
+            FixedElementKind::TextBox(text_box) => Some((element.width, text_box.no_wrap)),
+            _ => None,
+        })
+        .expect("the title is a text box");
+    assert!((width - 6_067_453.0 / 12_700.0).abs() < 0.01, "{width}");
+    assert!(!no_wrap);
     assert!(!page_text(page).contains("Click to edit title"));
 }
 

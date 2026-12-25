@@ -4847,6 +4847,7 @@ impl<'a> SlideXmlParser<'a> {
                     {
                         self.shape.custom_geometry = inherited.subpaths.to_vec();
                         self.shape.painted_paths = inherited.painted_paths.to_vec();
+                        self.shape.custom_text_rect = inherited.text_rect;
                         // Mirror the slide-side custGeom convention: a preset
                         // name when the layer stated one, otherwise the
                         // rectangle fallback that guards a degenerate path.

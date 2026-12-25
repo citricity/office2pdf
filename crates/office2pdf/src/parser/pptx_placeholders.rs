@@ -77,6 +77,7 @@ struct LayerPlaceholder {
     shape_geometry: Vec<crate::ir::Subpath>,
     /// How each path of it is painted, where they differ.
     painted_paths: Vec<super::custom_geometry::PaintedPath>,
+    text_rect: Option<super::custom_geometry::GeometryTextRect>,
     /// `<a:prstGeom prst>` on the placeholder's `<p:spPr>`. A preset band
     /// (e.g. `roundRect`) inherits along the same chain as a custom path.
     prst_geom: Option<String>,
@@ -91,6 +92,8 @@ struct LayerPlaceholder {
 pub(super) struct PlaceholderShapeGeometry<'a> {
     pub(super) subpaths: &'a [crate::ir::Subpath],
     pub(super) painted_paths: &'a [super::custom_geometry::PaintedPath],
+    /// Where the outline holds its text, if it says.
+    pub(super) text_rect: Option<super::custom_geometry::GeometryTextRect>,
     pub(super) preset: Option<&'a str>,
 }
 
@@ -100,6 +103,7 @@ impl PlaceholderShapeGeometry<'_> {
             PlaceholderShapeGeometry {
                 subpaths: &entry.shape_geometry,
                 painted_paths: &entry.painted_paths,
+                text_rect: entry.text_rect,
                 preset: entry.prst_geom.as_deref(),
             },
         )
@@ -413,6 +417,7 @@ fn scan_layer_placeholders(
         explicit_no_fill: bool,
         shape_geometry: Vec<crate::ir::Subpath>,
         painted_paths: Vec<super::custom_geometry::PaintedPath>,
+        text_rect: Option<super::custom_geometry::GeometryTextRect>,
         prst_geom: Option<String>,
         properties: String,
         properties_from: usize,
@@ -539,6 +544,7 @@ fn scan_layer_placeholders(
                     if let Some(state) = current.as_mut() {
                         state.shape_geometry = geometry.subpaths;
                         state.painted_paths = geometry.painted_paths;
+                        state.text_rect = geometry.text_rect;
                     }
                 } else if current
                     .as_ref()
@@ -614,6 +620,7 @@ fn scan_layer_placeholders(
                             explicit_no_fill: state.explicit_no_fill,
                             shape_geometry: state.shape_geometry,
                             painted_paths: state.painted_paths,
+                            text_rect: state.text_rect,
                             prst_geom: state.prst_geom,
                             properties: state.properties,
                         });
