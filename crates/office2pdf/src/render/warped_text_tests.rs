@@ -34,6 +34,7 @@ fn a_marker_reads_back() {
             fills_track: false,
         },
         Some([0.0, -1.0, 1.0, 0.0]),
+        None,
     );
     let warp: Warp = parse_marker(&marker).unwrap();
     assert_eq!(warp.alignments, vec![0.5, 1.0]);
@@ -45,7 +46,7 @@ fn a_marker_reads_back() {
 
 /// The text runs of a page with this text in a warped box of 200 by 100 points.
 fn warped(preset: &str, fit: Fit, text: &str) -> Vec<crate::render::pdf::PlacedTextRun> {
-    let marker: String = warp_marker(preset, (200.0, 100.0), &[0.5], &[], fit, None);
+    let marker: String = warp_marker(preset, (200.0, 100.0), &[0.5], &[], fit, None, None);
     let source: String = format!(
         "#set text(font: \"Libertinus Serif\", size: 20pt)\n\
          #box(width: 200pt, height: 100pt, clip: true)[#place(top + left, metadata(\"{marker}\"))\
@@ -107,6 +108,7 @@ fn accents_are_drawn_with_the_real_letters_on_a_track() {
         &[],
         Fit::default(),
         None,
+        None,
     );
     let source: String = format!(
         "#set text(font: \"Libertinus Serif\", size: 20pt)\n\
@@ -138,6 +140,7 @@ fn a_link_on_a_track_is_in_a_tagged_pdf() {
                 &[0.5],
                 &[],
                 Fit::default(),
+                None,
                 None,
             );
             let source: String = format!(
@@ -218,6 +221,7 @@ fn a_gradient_spans_the_letters_drawn() {
         &[],
         Fit::default(),
         None,
+        None,
     );
     let spans = |kind: &str| {
         let source: String = format!(
@@ -244,4 +248,104 @@ fn a_gradient_spans_the_letters_drawn() {
     );
     let (across, down) = spans("radial");
     assert!((across - width.hypot(height)).abs() < 1e-6 && across == down);
+}
+
+fn word_lines(fit: WordFit) -> WordLines {
+    WordLines {
+        fit,
+        count: 3,
+        written: vec![0, 2],
+        rotation_deg: 315.0,
+        aligns: [Some(FrameAlign::Center), Some(FrameAlign::End)],
+    }
+}
+
+#[test]
+fn the_lines_of_old_word_art_read_back() {
+    for fit in [WordFit::Lines, WordFit::Ink] {
+        let lines = word_lines(fit);
+        assert_eq!(WordLines::parse(&lines.to_marker()), Some(lines));
+    }
+    let bare = WordLines {
+        written: Vec::new(),
+        aligns: [None, Some(FrameAlign::Start)],
+        ..word_lines(WordFit::Ink)
+    };
+    assert_eq!(WordLines::parse(&bare.to_marker()), Some(bare));
+    for broken in [
+        "",
+        "lines",
+        "lines:x:0:0:--",
+        "words:1:0:0:--",
+        "ink:1:0:0:-",
+    ] {
+        assert_eq!(WordLines::parse(broken), None, "{broken}");
+    }
+}
+
+/// A rectangle as the ink of a shape of 200 by 100 points.
+fn ink(from: (f64, f64), to: (f64, f64)) -> Frame {
+    let mut frame = Frame::hard(Size::new(Abs::pt(200.0), Abs::pt(100.0)));
+    let size = Size::new(Abs::pt(to.0 - from.0), Abs::pt(to.1 - from.1));
+    let shape = typst::visualize::Geometry::Rect(size).filled(Color::BLACK);
+    let at = Point::new(Abs::pt(from.0), Abs::pt(from.1));
+    frame.push(at, FrameItem::Shape(shape, Span::detached()));
+    frame
+}
+
+/// Word aligns the ink that sticks out of a turned shape along with it.
+#[test]
+fn an_aligned_shape_moves_for_ink_outside_its_box() {
+    let moved = |rotation_deg: f64, ink: &Frame, align| {
+        let lines = WordLines {
+            rotation_deg,
+            aligns: [Some(align), Some(align)],
+            ..word_lines(WordFit::Ink)
+        };
+        let by = lines.moved_for_ink(ink, (200.0, 100.0));
+        (by.tx.to_pt(), by.ty.to_pt())
+    };
+    let near = |got: (f64, f64), want: (f64, f64)| {
+        let is_near = (got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6;
+        assert!(is_near, "{got:?} is not {want:?}");
+    };
+    let whole = ink((0.0, 0.0), (200.0, 100.0));
+    near(moved(0.0, &whole, FrameAlign::Center), (0.0, 0.0));
+    near(moved(90.0, &whole, FrameAlign::Start), (0.0, 0.0));
+    // Even all round, a centred one stays, and another stops at its edge.
+    let half: f64 = 300.0 * std::f64::consts::FRAC_1_SQRT_2 / 2.0;
+    near(moved(45.0, &whole, FrameAlign::Center), (0.0, 0.0));
+    let (x, y) = moved(45.0, &whole, FrameAlign::Start);
+    let on_page = ((x - y) / 2.0_f64.sqrt(), (x + y) / 2.0_f64.sqrt());
+    near(on_page, (half - 50.0, half - 100.0));
+    // Ink ten points past the bottom moves a centred shape up by five.
+    let low = ink((0.0, 0.0), (200.0, 110.0));
+    near(moved(0.0, &low, FrameAlign::Center), (0.0, -5.0));
+    near(moved(0.0, &low, FrameAlign::End), (0.0, -10.0));
+    near(moved(0.0, &low, FrameAlign::Start), (0.0, 0.0));
+}
+
+/// Word stretches one em less the descent above the first baseline, to the
+/// descent below the last.
+#[test]
+fn old_word_art_is_fitted_by_its_lines() {
+    let line = |baseline: f64, left: f64, right: f64| Line {
+        baseline,
+        left,
+        right,
+        size: 10.0,
+        ascent: 9.0,
+        descent: 2.0,
+        rise: 0.0,
+        pieces: Vec::new(),
+        letters: Vec::new(),
+        marks: Vec::new(),
+    };
+    let mut lines = vec![line(8.0, 5.0, 50.0), line(20.0, 0.0, 40.0)];
+    let fitted = set_as_word(&mut lines, &word_lines(WordFit::Lines));
+    assert_eq!(fitted, Some([0.0, -8.0, 50.0, 24.0]));
+    // The blank line between them keeps its room.
+    let baselines: Vec<f64> = lines.iter().map(|line| line.baseline).collect();
+    assert_eq!(baselines, [0.0, 22.0]);
+    assert_eq!(set_as_word(&mut lines, &word_lines(WordFit::Ink)), None);
 }

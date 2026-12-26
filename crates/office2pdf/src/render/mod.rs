@@ -27,6 +27,8 @@ pub(crate) use cmyk_pictures::{cmyk_as_png, load_picture};
 mod symbol_text;
 pub mod typst_gen;
 mod warp_outline;
+#[cfg(test)]
+pub(crate) use warp_outline::is_known_warp;
 mod warped_text;
 mod windows_sparkline;
 mod word_justified_gap_phases;

@@ -6,11 +6,12 @@ use super::pptx_text_layout::seat;
 use super::*;
 use crate::ir::{
     EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
+    WordArtSetting,
 };
 use crate::render::effects::{EFFECTS_MARKER, EFFECTS_TEXT_MARKER, ShapeEffects};
 use crate::render::plain_text;
 use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
-use crate::render::warped_text::{Fit, warp_marker};
+use crate::render::warped_text::{Fit, WordLines, warp_marker};
 
 /// Typst has no matrix transform, so the map is taken apart into a turn of a
 /// horizontal shear of a stretch: `R(turn) · Shear(shear) · diag(x, y)`.
@@ -142,6 +143,9 @@ pub(super) fn write_warped(
             wraps: !text_box.no_wrap,
             fills_track: warped.fills_track,
         };
+        let word_lines: Option<WordLines> = warped
+            .word_art
+            .map(|setting| word_lines(setting, warped.rotation_deg, &text_box.content));
         // Stacked letters are warped as they stand. Other vertical text is
         // wrapped to the box's height and then warped level.
         let is_stacked: bool = text_box
@@ -169,6 +173,7 @@ pub(super) fn write_warped(
             &warped.adjustments,
             fit,
             warped.camera,
+            word_lines.as_ref(),
         );
         let _ = write!(
             out,
@@ -248,6 +253,29 @@ pub(super) fn write_effected(
     }
     out.push_str("])\n");
     Ok(())
+}
+
+/// The lines of old-style WordArt from Word, of which blank ones are not laid
+/// out but count.
+fn word_lines(setting: WordArtSetting, rotation_deg: f64, content: &[Block]) -> WordLines {
+    let is_written = |block: &Block| {
+        matches!(block, Block::Paragraph(paragraph)
+            if paragraph.runs.iter().any(|run| !run.text.trim().is_empty()))
+    };
+    let is_aligned: bool = setting
+        .horizontal_align
+        .or(setting.vertical_align)
+        .is_some();
+    WordLines {
+        fit: setting.fit,
+        rotation_deg: if is_aligned { rotation_deg } else { 0.0 },
+        aligns: [setting.horizontal_align, setting.vertical_align],
+        count: content.len(),
+        written: (content.iter().enumerate())
+            .filter(|(_, block)| is_written(block))
+            .map(|(index, _)| index)
+            .collect(),
+    }
 }
 
 /// Each written line's alignment, as the share of the free width before it.

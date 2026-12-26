@@ -89,6 +89,7 @@ pub(super) fn warp_text(
                     fills_track,
                     rotation_deg,
                     camera: None,
+                    word_art: None,
                 })),
             }
         })

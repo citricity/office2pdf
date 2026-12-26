@@ -33,7 +33,8 @@ use tracing::debug;
 use typst::text::{FontStretch, FontWeight};
 
 use crate::ir::{
-    Block, Document, FixedElement, FixedElementKind, HFInline, HeaderFooter, Page, Paragraph, Table,
+    Block, Document, DrawingGroup, FixedElement, FixedElementKind, HFInline, HeaderFooter,
+    HeaderFooterShapeContent, Page, Paragraph, Table,
 };
 
 use super::font_context::FontSearchContext;
@@ -2028,19 +2029,7 @@ fn visit_block_fonts(block: &Block, visitor: &mut impl FnMut(&str, &str) -> bool
                 .all(|paragraph| visit_paragraph_fonts(paragraph, visitor))
         }),
         Block::Chart(chart) => visit_chart_fonts(chart, visitor),
-        Block::DrawingGroup(group) => {
-            group
-                .elements
-                .iter()
-                .all(|element| match unprojected(&element.kind) {
-                    FixedElementKind::TextBox(text_box) => {
-                        visit_blocks_fonts(&text_box.content, visitor)
-                    }
-                    FixedElementKind::Table(table) => visit_table_fonts(table, visitor),
-                    FixedElementKind::Chart(chart) => visit_chart_fonts(chart, visitor),
-                    _ => true,
-                })
-        }
+        Block::DrawingGroup(group) => visit_drawing_group_fonts(group, visitor),
         Block::Image(_)
         | Block::InlineImages(_)
         | Block::FloatingImage(_)
@@ -2049,6 +2038,18 @@ fn visit_block_fonts(block: &Block, visitor: &mut impl FnMut(&str, &str) -> bool
         | Block::PageBreak
         | Block::ColumnBreak => true,
     }
+}
+
+fn visit_drawing_group_fonts(
+    group: &DrawingGroup,
+    visitor: &mut impl FnMut(&str, &str) -> bool,
+) -> bool {
+    (group.elements.iter()).all(|element| match unprojected(&element.kind) {
+        FixedElementKind::TextBox(text_box) => visit_blocks_fonts(&text_box.content, visitor),
+        FixedElementKind::Table(table) => visit_table_fonts(table, visitor),
+        FixedElementKind::Chart(chart) => visit_chart_fonts(chart, visitor),
+        _ => true,
+    })
 }
 
 /// Offer every face a chart names to the visitor with the chart's text sample.
@@ -2156,6 +2157,9 @@ fn visit_header_footer_fonts(
             | HFInline::TotalPages(_)
             | HFInline::PositionedTab(_) => true,
         })
+    }) && (header_footer.shapes.iter()).all(|shape| match &shape.content {
+        HeaderFooterShapeContent::WordArt(drawing) => visit_drawing_group_fonts(drawing, visitor),
+        _ => true,
     })
 }
 

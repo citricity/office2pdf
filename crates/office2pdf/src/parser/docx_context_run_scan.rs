@@ -10,6 +10,8 @@
 //!   converter as a plain one.
 //! - A Word horizontal line, the `v:rect o:hr="t"` in the run's `w:pict`
 //!   (issue #2251). docx-rs keeps a VML `v:shape` only.
+//! - Old-style WordArt in the run's `w:pict`, of which docx-rs keeps the shape
+//!   but not its words.
 //!
 //! TODO(docx-rs drops w:clear): read it from `docx_rs::Break` once the
 //! published fork carries it.
@@ -25,7 +27,8 @@
 //! of that paragraph, which leaves those runs with their styles' answer
 //! rather than another run's.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -39,6 +42,7 @@ use super::paragraph_cursor::{
     ParagraphCursor, ScannedParagraph, attribute_value, is_skipped_subtree,
 };
 use super::vml::horizontal_rule;
+use super::word_art::{WordArt, WordArtReader};
 
 /// A `w:r` as the scan saw it.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -53,6 +57,8 @@ pub(in super::super) struct ScannedRun {
     line_break_clears: Vec<Option<BreakClear>>,
     /// The VML horizontal rules the run's own `w:pict` holds (issue #2251).
     horizontal_rules: Vec<HorizontalRule>,
+    /// The WordArt the run's own `w:pict` holds.
+    word_art: Vec<WordArt>,
 }
 
 /// What the scan read for one converted run.
@@ -63,6 +69,9 @@ pub(in super::super) struct RunScan<'a> {
     /// the scan cannot vouch for them.
     pub(in super::super) line_break_clears: &'a [Option<BreakClear>],
     pub(in super::super) horizontal_rules: &'a [HorizontalRule],
+    pub(in super::super) word_art: &'a [WordArt],
+    /// Whether the scan vouches for this run.
+    is_known: bool,
 }
 
 /// A `w:br`'s `w:clear`; `none`, an absent value and an unknown one clear
@@ -90,13 +99,52 @@ fn text_key(text: &str) -> impl Iterator<Item = char> + '_ {
 
 pub(in super::super) struct RunScanContext {
     paragraphs: ParagraphCursor<Vec<ScannedRun>>,
+    /// The WordArt no run has been given yet, in the document's order.
+    word_art_by_style: RefCell<HashMap<String, VecDeque<WordArt>>>,
 }
 
 impl RunScanContext {
     pub(in super::super) fn from_xml(xml: Option<&str>) -> Self {
-        Self {
-            paragraphs: ParagraphCursor::new("run scan", xml.map(Self::scan).unwrap_or_default()),
+        let paragraphs = xml.map(Self::scan).unwrap_or_default();
+        let mut word_art_by_style: HashMap<String, VecDeque<WordArt>> = HashMap::new();
+        let runs = paragraphs.iter().flat_map(|paragraph| &paragraph.value);
+        for art in runs.flat_map(|run| &run.word_art) {
+            let alike = word_art_by_style.entry(art.style.clone()).or_default();
+            alike.push_back(art.clone());
         }
+        Self {
+            paragraphs: ParagraphCursor::new("run scan", paragraphs),
+            word_art_by_style: RefCell::new(word_art_by_style),
+        }
+    }
+
+    /// The WordArt of `run`, for which the scan handed out `scanned`. Where the
+    /// two have drifted apart, so that it cannot tell what the run holds, its
+    /// shapes are known by their style, for no words to be lost.
+    pub(in super::super) fn word_art(
+        &self,
+        run: &docx_rs::Run,
+        scanned: &RunScan<'_>,
+    ) -> Vec<WordArt> {
+        let take = |style: &str| {
+            self.word_art_by_style
+                .borrow_mut()
+                .get_mut(style)?
+                .pop_front()
+        };
+        if scanned.is_known {
+            for art in scanned.word_art {
+                take(&art.style);
+            }
+            return scanned.word_art.to_vec();
+        }
+        run.children
+            .iter()
+            .filter_map(|child| match child {
+                docx_rs::RunChild::Shape(shape) => take(shape.style.as_deref()?),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The runs of the next paragraph. Must be called exactly once per
@@ -132,6 +180,7 @@ impl RunScanContext {
         // The converted run whose own `w:pict` is open. A VML picture is
         // otherwise skipped, but its horizontal rule is the run's content.
         let mut pict_run: Option<(usize, usize)> = None;
+        let mut word_art = WordArtReader::default();
 
         // The run whose own content is being read: the innermost open `w:r`,
         // when it belongs to the innermost open paragraph.
@@ -150,8 +199,14 @@ impl RunScanContext {
                     let name = element.local_name();
                     if skipped_depth > 0 {
                         skipped_depth -= usize::from(is_skipped_subtree(name.as_ref()));
-                        if skipped_depth == 0 {
-                            pict_run = None;
+                        if let Some((paragraph, run)) = pict_run {
+                            word_art.end(name.as_ref());
+                            if skipped_depth == 0 {
+                                paragraphs[paragraph].value[run]
+                                    .word_art
+                                    .extend(word_art.finish_picture());
+                                pict_run = None;
+                            }
                         }
                         continue;
                     }
@@ -208,6 +263,9 @@ impl RunScanContext {
                     && let Some(rule) = horizontal_rule(&reader, &element)
                 {
                     paragraphs[paragraph].value[run].horizontal_rules.push(rule);
+                }
+                if pict_run.is_some() {
+                    word_art.start(&reader, &element, is_empty);
                 }
                 skipped_depth += usize::from(!is_empty && is_skipped_subtree(name.as_ref()));
                 continue;
@@ -358,6 +416,8 @@ impl<'a> ParagraphRunScan<'a> {
             ligatures: scanned.ligatures,
             line_break_clears,
             horizontal_rules: &scanned.horizontal_rules,
+            word_art: &scanned.word_art,
+            is_known: true,
         }
     }
 }
@@ -391,6 +451,7 @@ mod tests {
             ligatures,
             line_break_clears: Vec::new(),
             horizontal_rules: Vec::new(),
+            word_art: Vec::new(),
         }
     }
 

@@ -54,6 +54,8 @@ pub enum HeaderFooterShapeContent {
     /// A `wp:anchor` picture positioned against the page or its margins,
     /// which Word draws there rather than in the story's flow (issue #2327).
     Picture(HeaderFooterPicture),
+    /// WordArt, a text watermark above all.
+    WordArt(Box<DrawingGroup>),
 }
 
 /// A header or footer picture drawn at its anchor, and how the story's text
@@ -2338,6 +2340,9 @@ pub struct DrawingGroupAnchor {
     pub offset_y: f64,
     pub horizontal_anchor: FrameAnchor,
     pub vertical_anchor: FrameAnchor,
+    /// Alignment against the anchor's frame, in place of the offset.
+    pub horizontal_align: Option<FrameAlign>,
+    pub vertical_align: Option<FrameAlign>,
     pub wrap_mode: WrapMode,
 }
 

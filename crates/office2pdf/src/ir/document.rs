@@ -283,6 +283,28 @@ pub struct WarpedText {
     /// How a 3-D camera shows the letters, as in [`ProjectedElement::matrix`]
     /// about their middle.
     pub camera: Option<[f64; 4]>,
+    /// Set for Word's old-style WordArt, which is fitted by rules of its own.
+    pub word_art: Option<WordArtSetting>,
+}
+
+/// How Word fits and places its old-style WordArt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordArtSetting {
+    pub fit: WordFit,
+    /// Where it is aligned across and down its page. Ink that a turn takes past
+    /// the shape's box is then aligned along with the box.
+    pub horizontal_align: Option<super::elements::FrameAlign>,
+    pub vertical_align: Option<super::elements::FrameAlign>,
+}
+
+/// What of a text Word stretches to the shape of its old-style WordArt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordFit {
+    /// The lines: as wide as the widest one's advances, and from one em less the
+    /// font's descent above the first baseline to its descent below the last.
+    Lines,
+    /// The ink alone (`v:textpath/@trim`).
+    Ink,
 }
 
 /// What a [`ProjectedElement`]'s matrix leaves in place.

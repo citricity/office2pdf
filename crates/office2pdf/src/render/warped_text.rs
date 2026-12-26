@@ -9,7 +9,9 @@
 
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
-use typst::layout::{Abs, Axes, Em, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform};
+use typst::layout::{
+    Abs, Angle, Axes, Em, Frame, FrameItem, GroupItem, Point, Ratio, Size, Transform,
+};
 use typst::model::{Destination, LinkMarker};
 use typst::syntax::Span;
 use typst::text::{Glyph, TextItem};
@@ -19,6 +21,8 @@ use typst_layout::Page;
 use super::effects::{TEXT_EFFECTS_MARKER, marker, run_effects, surrounded};
 use super::frame_raster::{Bounds, ink_bounds};
 use super::plain_text;
+use crate::ir::{FrameAlign, WordFit};
+
 use super::warp_outline::{Course, Dot, Rail, Stack, Track, WarpOutline, warp_outline};
 
 /// What the metadata of a box of warped text starts with.
@@ -34,6 +38,7 @@ pub(super) fn warp_marker(
     adjustments: &[(String, f64)],
     fit: Fit,
     camera: Option<[f64; 4]>,
+    word_lines: Option<&WordLines>,
 ) -> String {
     let alignments: Vec<String> = alignments.iter().map(f64::to_string).collect();
     let adjustments: Vec<String> = adjustments
@@ -41,7 +46,7 @@ pub(super) fn warp_marker(
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     format!(
-        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}|{}{}|{}",
+        "{WARP_MARKER}|{preset}|{width}|{height}|{}|{}|{}{}|{}|{}",
         alignments.join(","),
         adjustments.join(","),
         if fit.wraps { "w" } else { "" },
@@ -49,7 +54,109 @@ pub(super) fn warp_marker(
         camera
             .map(|matrix| matrix.map(|value| value.to_string()).join(","))
             .unwrap_or_default(),
+        word_lines.map(WordLines::to_marker).unwrap_or_default(),
     )
+}
+
+/// The lines of old-style WordArt from Word.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct WordLines {
+    pub(super) fit: WordFit,
+    pub(super) count: usize,
+    /// Which of them hold more than blanks.
+    pub(super) written: Vec<usize>,
+    /// The clockwise turn of the shape and where it is aligned across and down
+    /// its page.
+    pub(super) rotation_deg: f64,
+    pub(super) aligns: [Option<FrameAlign>; 2],
+}
+
+impl WordLines {
+    fn to_marker(&self) -> String {
+        let written: Vec<String> = self.written.iter().map(usize::to_string).collect();
+        let fit: &str = match self.fit {
+            WordFit::Lines => "lines",
+            WordFit::Ink => "ink",
+        };
+        let aligns: String = (self.aligns.iter())
+            .map(|align| match align {
+                None => '-',
+                Some(FrameAlign::Start) => 's',
+                Some(FrameAlign::Center) => 'c',
+                Some(FrameAlign::End) => 'e',
+            })
+            .collect();
+        format!(
+            "{fit}:{}:{}:{}:{aligns}",
+            self.count,
+            written.join(","),
+            self.rotation_deg
+        )
+    }
+
+    fn parse(marker: &str) -> Option<Self> {
+        let mut parts = marker.split(':');
+        Some(Self {
+            fit: match parts.next()? {
+                "lines" => WordFit::Lines,
+                "ink" => WordFit::Ink,
+                _ => return None,
+            },
+            count: parts.next()?.parse().ok()?,
+            written: (parts.next()?.split(','))
+                .filter_map(|index| index.parse().ok())
+                .collect(),
+            rotation_deg: parts.next()?.parse().ok()?,
+            aligns: {
+                let mut aligns = parts.next()?.chars().map(|align| match align {
+                    's' => Some(FrameAlign::Start),
+                    'c' => Some(FrameAlign::Center),
+                    'e' => Some(FrameAlign::End),
+                    _ => None,
+                });
+                [aligns.next()?, aligns.next()?]
+            },
+        })
+    }
+
+    /// How Word moves an aligned shape for its ink: what it aligns is the
+    /// shape's box, laid on its side where the shape is turned that far,
+    /// together with the ink that sticks out of it.
+    fn moved_for_ink(&self, ink: &Frame, (width, height): (f64, f64)) -> Transform {
+        if self.aligns == [None, None] {
+            return Transform::identity();
+        }
+        let turn = Transform::rotate(Angle::deg(self.rotation_deg));
+        let about_centre = turn.pre_concat(Transform::translate(
+            Abs::pt(-width / 2.0),
+            Abs::pt(-height / 2.0),
+        ));
+        let Some(ink) = ink_bounds(ink, about_centre) else {
+            return Transform::identity();
+        };
+        let is_on_side: bool = (45.0..135.0).contains(&self.rotation_deg.rem_euclid(180.0));
+        let (across, down) = if is_on_side {
+            (height / 2.0, width / 2.0)
+        } else {
+            (width / 2.0, height / 2.0)
+        };
+        let shift = |align: Option<FrameAlign>, half: f64, from: f64, to: f64| -> f64 {
+            let (before, after) = ((-half - from).max(0.0), (to - half).max(0.0));
+            match align {
+                None => 0.0,
+                Some(FrameAlign::Start) => before,
+                Some(FrameAlign::Center) => (before - after) / 2.0,
+                Some(FrameAlign::End) => -after,
+            }
+        };
+        let (x, y) = (
+            shift(self.aligns[0], across, ink[0], ink[2]),
+            shift(self.aligns[1], down, ink[1], ink[3]),
+        );
+        // In the shape's own directions.
+        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+        Transform::translate(Abs::pt(x * cos + y * sin), Abs::pt(y * cos - x * sin))
+    }
 }
 
 /// What besides the outline sets the size of the text.
@@ -64,9 +171,23 @@ pub(super) struct Fit {
 struct Warp {
     fit: Fit,
     width: f64,
+    height: f64,
     outline: WarpOutline,
     alignments: Vec<f64>,
     camera: Option<[f64; 4]>,
+    word_lines: Option<WordLines>,
+}
+
+impl Warp {
+    /// How the drawn letters are turned by a camera, or moved by Word.
+    fn shown(&self, ink: &Frame, reached: Option<Bounds>) -> Transform {
+        if let Some((matrix, bounds)) = self.camera.zip(reached) {
+            return shown_about(matrix, bounds);
+        }
+        (self.word_lines.as_ref()).map_or(Transform::identity(), |lines| {
+            lines.moved_for_ink(ink, (self.width, self.height))
+        })
+    }
 }
 
 fn parse_marker(text: &str) -> Option<Warp> {
@@ -102,9 +223,11 @@ fn parse_marker(text: &str) -> Option<Warp> {
             fills_track: flags.contains('f'),
         },
         width,
+        height,
         outline: warp_outline(preset, &adjustments, (width, height))?,
         alignments,
         camera: camera.try_into().ok(),
+        word_lines: parts.next().and_then(WordLines::parse),
     })
 }
 
@@ -189,6 +312,9 @@ struct Line {
     /// How far above its baseline the line meets a track.
     rise: f64,
     size: f64,
+    /// How far Windows has the font reach above and below its baseline.
+    ascent: f64,
+    descent: f64,
     left: f64,
     right: f64,
     pieces: Vec<Inked>,
@@ -229,9 +355,13 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
     lines.sort_by(|a, b| a.baseline.total_cmp(&b.baseline));
     let mut lines: Vec<Line> = join_lines(lines);
     lines.iter_mut().for_each(join_marks);
+    let line_box: Option<[f64; 4]> = warp
+        .word_lines
+        .as_ref()
+        .and_then(|stated| set_as_word(&mut lines, stated));
     let mut placed: Vec<GroupItem> = Vec::new();
     let drawn: Vec<Shape> = match &warp.outline {
-        WarpOutline::Bands(bands) => stretch(&lines, bands, warp.fit.wraps),
+        WarpOutline::Bands(bands) => stretch(&lines, bands, warp.fit.wraps, line_box),
         WarpOutline::Courses(courses) => follow(&lines, courses, warp, &mut placed),
     };
     if plain_text::is_on() {
@@ -250,6 +380,17 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
     // Straight text and its links part ways here, so all of it gets the link.
     let link: Option<Destination> = (!placed.is_empty()).then(|| first_link(frame)).flatten();
     let tags: Option<(FrameItem, FrameItem)> = link.as_ref().and_then(|_| link_tags(frame));
+    // A reader of old WordArt from Word finds the words where they are drawn.
+    let fills_box: bool = warp.word_lines.is_some() && placed.is_empty();
+    if fills_box {
+        let mut ink = Frame::hard(frame.size());
+        for shape in drawn.iter().cloned() {
+            ink.push(Point::zero(), FrameItem::Shape(shape, Span::detached()));
+        }
+        if let Some(reached) = ink_bounds(&ink, Transform::identity()) {
+            fill_with_text(frame, reached, &lines);
+        }
+    }
     clear_ink(frame);
     if !placed.is_empty() {
         // Text along a track is read where its letters stand.
@@ -261,7 +402,7 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
         .map(|line| line.left)
         .fold(f64::INFINITY, f64::min);
     let right: f64 = lines.iter().map(|line| line.right).fold(left, f64::max);
-    if placed.is_empty() && (left > warp.width || right > warp.width) {
+    if placed.is_empty() && !fills_box && (left > warp.width || right > warp.width) {
         let share: f64 = warp.alignments.first().copied().unwrap_or(0.0);
         let home: f64 = share * (warp.width - (right - left)).max(0.0);
         frame.translate(Point::with_x(Abs::pt(home - left)));
@@ -281,12 +422,7 @@ fn warp_box(frame: &mut Frame, warp: &Warp) -> Transform {
             FrameItem::Link(link, size),
         );
     }
-    let turned: Transform = warp
-        .camera
-        .zip(reached)
-        .map_or(Transform::identity(), |(matrix, bounds)| {
-            shown_about(matrix, bounds)
-        });
+    let turned: Transform = warp.shown(&ink, reached);
     match effects {
         Some(effects) => frame.push_multiple(surrounded(ink, effects)),
         None => frame.push_frame(Point::zero(), ink),
@@ -319,10 +455,7 @@ fn set_plainly(
         push_shape(&mut ink, shape, covered);
     }
     let reached: Option<Bounds> = ink_bounds(&ink, Transform::identity());
-    let turned: Transform = (warp.camera.zip(reached))
-        .map_or(Transform::identity(), |(matrix, bounds)| {
-            shown_about(matrix, bounds)
-        });
+    let turned: Transform = warp.shown(&ink, reached);
     if has_letters {
         let link: Option<Destination> = first_link(frame);
         let (link_open, link_close) = link_tags(frame).unzip();
@@ -345,9 +478,17 @@ fn set_plainly(
         frame.push_multiple(link_close.map(|tag| (Point::zero(), tag)));
         return turned;
     }
-    let own: Option<Bounds> = ink_bounds(frame, Transform::identity());
-    let (Some(own), Some(reached)) = (own, reached) else {
-        return turned;
+    if let Some(reached) = reached {
+        fill_with_text(frame, reached, lines);
+    }
+    turned
+}
+
+/// Stretch real text over the box round its outlines, as far as [`kept_apart`]
+/// lets it.
+fn fill_with_text(frame: &mut Frame, reached: Bounds, lines: &[Line]) {
+    let Some(own) = ink_bounds(frame, Transform::identity()) else {
+        return;
     };
     /// More than any box needs, and few enough for a PDF.
     const MOST: f64 = 1_000.0;
@@ -373,7 +514,6 @@ fn set_plainly(
     };
     frame.clear();
     frame.push(Point::zero(), FrameItem::Group(group));
-    turned
 }
 
 /// The scales along and across a text, made less unlike where readers of the
@@ -514,6 +654,7 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
     let size: f64 = text.size.to_pt();
     let scale: f64 = size / text.font.units_per_em();
     let face = text.font.ttf();
+    let (ascent, descent) = windows_extent(face);
     let origin: Dot = dot(Point::zero().transform(at));
     let mut pen: f64 = 0.0;
     let mut pieces: Vec<Inked> = Vec::new();
@@ -590,6 +731,8 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
         baseline: origin.1,
         rise: track_rise(f64::from(face.ascender()), f64::from(face.descender())) * size,
         size,
+        ascent: ascent * size,
+        descent: descent * size,
         left: origin.0,
         right: origin.0 + pen,
         pieces,
@@ -606,6 +749,16 @@ fn text_line(text: &TextItem, at: Transform) -> Line {
             })
             .collect(),
     }
+}
+
+/// The font's reach above and below the baseline in ems, as Windows takes it.
+fn windows_extent(face: &ttf_parser::Face) -> (f64, f64) {
+    let (ascent, descent) = face.tables().os2.map_or_else(
+        || (face.ascender(), face.descender()),
+        |table| (table.windows_ascender(), table.windows_descender()),
+    );
+    let em: f64 = f64::from(face.units_per_em()).max(1.0);
+    (f64::from(ascent).abs() / em, f64::from(descent).abs() / em)
 }
 
 /// A clear text of this one glyph, or one as the glyph is if that is not drawn.
@@ -763,6 +916,7 @@ fn join_lines(items: Vec<Line>) -> Vec<Line> {
                     line.baseline = item.baseline;
                     line.rise = item.rise;
                     line.size = item.size;
+                    (line.ascent, line.descent) = (item.ascent, item.descent);
                 }
                 line.left = line.left.min(item.left);
                 line.right = line.right.max(item.right);
@@ -805,7 +959,13 @@ fn spaced_ends(line: &[Reach], wraps: bool) -> Option<(Option<f64>, Option<f64>)
 
 /// Stretch the text's ink over the bands. The ink's width is that of all the
 /// lines, its height that of the lines in each band.
-fn stretch(lines: &[Line], bands: &[(Rail, Rail)], wraps: bool) -> Vec<Shape> {
+/// With a `line_box` that is stretched instead.
+fn stretch(
+    lines: &[Line],
+    bands: &[(Rail, Rail)],
+    wraps: bool,
+    line_box: Option<[f64; 4]>,
+) -> Vec<Shape> {
     let everything: Option<[f64; 4]> = ink_box(lines);
     let Some([mut left, _, mut right, _]) = everything.filter(|ink| ink[2] > ink[0]) else {
         return Vec::new();
@@ -815,6 +975,9 @@ fn stretch(lines: &[Line], bands: &[(Rail, Rail)], wraps: bool) -> Vec<Shape> {
         let (start, end) = spaced_ends(&reaches, wraps).unwrap_or_default();
         left = left.min(start.unwrap_or(left));
         right = right.max(end.unwrap_or(right));
+    }
+    if let Some(line_box) = line_box {
+        (left, right) = (line_box[0], line_box[2]);
     }
     // Several bands give every line the reach of the tallest and deepest.
     let reach: Option<(f64, f64)> = (bands.len() > 1).then(|| {
@@ -838,6 +1001,9 @@ fn stretch(lines: &[Line], bands: &[(Rail, Rail)], wraps: bool) -> Vec<Shape> {
             high = first.baseline - up;
             low = last.baseline + down;
         }
+        if let (Some(line_box), true) = (line_box, bands.len() == 1) {
+            (high, low) = (line_box[1], line_box[3]);
+        }
         let bend = |(x, y): Dot| -> Dot {
             let along: f64 = (x - left) / (right - left);
             let down: f64 = (y - high) / (low - high);
@@ -853,6 +1019,44 @@ fn stretch(lines: &[Line], bands: &[(Rail, Rail)], wraps: bool) -> Vec<Shape> {
         );
     }
     drawn
+}
+
+/// Set the lines of old-style WordArt as far apart as Word has them, which is
+/// what Windows takes for the font's ascent and descent. Returns the box Word
+/// stretches where that is the lines': all advances wide, and at the top one em
+/// less the descent above the first baseline, whatever the font's ascent.
+fn set_as_word(lines: &mut [Line], stated: &WordLines) -> Option<[f64; 4]> {
+    let widest = |of: fn(&Line) -> f64| lines.iter().map(of).fold(0.0_f64, f64::max);
+    let (size, ascent, descent) = (
+        widest(|line| line.size),
+        widest(|line| line.ascent),
+        widest(|line| line.descent),
+    );
+    let pitch: f64 = ascent + descent;
+    let is_whole: bool = stated.written.len() == lines.len();
+    for (at, line) in lines.iter_mut().enumerate() {
+        let index: usize = if is_whole { stated.written[at] } else { at };
+        let down: f64 = index as f64 * pitch - line.baseline;
+        line.baseline += down;
+        for piece in &mut line.pieces {
+            piece.baseline += down;
+            piece.outline = turn_outline(&piece.outline, &|(x, y)| (x, y + down));
+        }
+        for letter in &mut line.letters {
+            letter.baseline += down;
+        }
+    }
+    if stated.fit == WordFit::Ink {
+        return None;
+    }
+    let left: f64 = lines
+        .iter()
+        .map(|line| line.left)
+        .fold(f64::INFINITY, f64::min);
+    let right: f64 = lines.iter().map(|line| line.right).fold(left, f64::max);
+    let last: usize = stated.count.max(lines.len()).saturating_sub(1);
+    let line_box = [left, descent - size, right, last as f64 * pitch + descent];
+    (right > left && line_box[3] > line_box[1]).then_some(line_box)
 }
 
 fn ink_box(lines: &[Line]) -> Option<[f64; 4]> {

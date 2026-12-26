@@ -5288,6 +5288,8 @@ fn page_anchored_header_shape_bottom_pt(
         .shapes
         .iter()
         .filter(|shape| !shape.flows_in_story)
+        // The body runs over a watermark.
+        .filter(|shape| !matches!(shape.content, HeaderFooterShapeContent::WordArt(_)))
         .filter(|shape| shape.frame.vertical_anchor == crate::ir::FrameAnchor::Page)
         .filter_map(|shape| {
             if shape.height <= 0.0 {
@@ -5322,7 +5324,9 @@ fn hf_story_tables_height_pt(header: &HeaderFooter, line_grid_pitch: Option<f64>
                 }
                 height_pt
             }
-            HeaderFooterShapeContent::Shape(_) | HeaderFooterShapeContent::Picture(_) => None,
+            HeaderFooterShapeContent::Shape(_)
+            | HeaderFooterShapeContent::Picture(_)
+            | HeaderFooterShapeContent::WordArt(_) => None,
         })
         .sum()
 }
@@ -5886,6 +5890,28 @@ fn generate_page_anchored_hf_elements(
                     format_f64(y)
                 );
                 generate_image(out, &picture.image, ctx);
+                out.push_str("]\n");
+            }
+            HeaderFooterShapeContent::WordArt(drawing) => {
+                if element.behind_text != behind_text {
+                    continue;
+                }
+                let (x, y) = page_relative_hf_paragraph_shape_position(
+                    hf, element, page, page_size, is_footer,
+                )
+                .unwrap_or_else(|| {
+                    (
+                        page_relative_hf_table_x(element, page, page_size),
+                        page_relative_hf_table_y(element, hf, page, page_size, is_footer),
+                    )
+                });
+                let _ = write!(
+                    out,
+                    "#place(top + left, dx: {}pt, dy: {}pt)[",
+                    format_f64(x),
+                    format_f64(y)
+                );
+                generate_drawing_group_frame(out, drawing, ctx)?;
                 out.push_str("]\n");
             }
         }
@@ -9642,19 +9668,35 @@ fn generate_drawing_group(
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     if let Some(anchor) = &group.anchor {
-        out.push_str("#box(width: 0pt, height: 0pt)[#context [\n");
+        // Placed where the flow has got to, it takes no line of its own.
+        out.push_str("#place(left)[#box(width: 0pt, height: 0pt)[#context [\n");
         let margins = ctx.active_page_margins.unwrap_or_default();
-        let x_origin = if anchor.horizontal_anchor == FrameAnchor::Margin {
-            margins.left
-        } else {
-            0.0
+        let page = ctx.active_page_size.unwrap_or_default();
+        // Where the anchor's frame starts and how much of the page it has.
+        let (x_origin, x_room) = match anchor.horizontal_anchor {
+            FrameAnchor::Page => (0.0, page.width),
+            FrameAnchor::Margin | FrameAnchor::Text => {
+                (margins.left, page.width - margins.left - margins.right)
+            }
         };
-        let y_origin = if anchor.vertical_anchor == FrameAnchor::Margin {
-            margins.top
-        } else {
-            0.0
+        let (y_origin, y_room) = match anchor.vertical_anchor {
+            FrameAnchor::Page => (0.0, page.height),
+            FrameAnchor::Margin | FrameAnchor::Text => {
+                (margins.top, page.height - margins.top - margins.bottom)
+            }
         };
-        let x = if anchor.horizontal_anchor == FrameAnchor::Text {
+        let aligned = |origin: f64, room: f64, align, extent: f64| {
+            format!(
+                "{}pt",
+                format_f64(origin + aligned_offset(align, room.max(0.0), Some(extent)))
+            )
+        };
+        let x = if anchor.horizontal_align.is_some() {
+            format!(
+                "{} - here().position().x",
+                aligned(x_origin, x_room, anchor.horizontal_align, group.width)
+            )
+        } else if anchor.horizontal_anchor == FrameAnchor::Text {
             format!("{}pt", format_f64(anchor.offset_x))
         } else {
             format!(
@@ -9662,7 +9704,12 @@ fn generate_drawing_group(
                 format_f64(x_origin + anchor.offset_x)
             )
         };
-        let y = if anchor.vertical_anchor == FrameAnchor::Text {
+        let y = if anchor.vertical_align.is_some() && anchor.vertical_anchor != FrameAnchor::Text {
+            format!(
+                "{} - here().position().y",
+                aligned(y_origin, y_room, anchor.vertical_align, group.height)
+            )
+        } else if anchor.vertical_anchor == FrameAnchor::Text {
             format!("{}pt", format_f64(anchor.offset_y))
         } else {
             format!(
@@ -9681,6 +9728,19 @@ fn generate_drawing_group(
         }
         out.push_str(")[\n");
     }
+    generate_drawing_group_frame(out, group, ctx)?;
+    if group.anchor.is_some() {
+        out.push_str("]\n]]]\n");
+    }
+    Ok(())
+}
+
+/// A drawing group's own box, wherever it is put.
+fn generate_drawing_group_frame(
+    out: &mut String,
+    group: &crate::ir::DrawingGroup,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
     let _ = writeln!(
         out,
         "#block(width: {}pt, height: {}pt, breakable: false, above: 0pt, below: 0pt)[",
@@ -9695,9 +9755,6 @@ fn generate_drawing_group(
         generate_fixed_element(out, element, group.height, ctx)?;
     }
     out.push_str("]\n");
-    if group.anchor.is_some() {
-        out.push_str("]\n]]\n");
-    }
     Ok(())
 }
 
@@ -10178,6 +10235,8 @@ fn generate_fixed_text_box_block(
         Block::List(list) if can_render_fixed_text_list_inline(list) => {
             generate_fixed_text_list(out, list, true, available_width_pt, true, baseline_mode)
         }
+        // Only Word stands a drawing on a line, and drawing it takes a context.
+        Block::Paragraph(para) if holds_inline_drawing(para) => generate_block(out, block, ctx),
         Block::Paragraph(para) => {
             generate_fixed_text_paragraph(out, para, available_width_pt, no_wrap, baseline_mode)
         }
@@ -10208,6 +10267,14 @@ fn generate_fixed_text_box_block(
         }
         _ => generate_block(out, block, ctx),
     }
+}
+
+fn holds_inline_drawing(paragraph: &Paragraph) -> bool {
+    let mut boxes = paragraph
+        .runs
+        .iter()
+        .filter_map(|run| run.inline_box.as_deref());
+    boxes.any(|inline| matches!(inline.content.as_slice(), [Block::DrawingGroup(_)]))
 }
 
 fn generate_fixed_text_paragraph(
