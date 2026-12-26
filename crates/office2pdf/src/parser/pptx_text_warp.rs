@@ -60,8 +60,13 @@ impl TextWarp {
     }
 }
 
-/// Fit the text of a shape's finished elements to its warp.
-pub(super) fn warp_text(elements: Vec<FixedElement>, warp: &TextWarp) -> Vec<FixedElement> {
+/// Fit the text of a shape's finished elements to its warp; `fills_track` is
+/// `a:bodyPr/@fromWordArt`.
+pub(super) fn warp_text(
+    elements: Vec<FixedElement>,
+    warp: &TextWarp,
+    fills_track: bool,
+) -> Vec<FixedElement> {
     split_text_boxes(elements)
         .into_iter()
         .map(|mut element| {
@@ -81,7 +86,10 @@ pub(super) fn warp_text(elements: Vec<FixedElement>, warp: &TextWarp) -> Vec<Fix
                     element,
                     preset: warp.preset.clone(),
                     adjustments: warp.adjustments.clone(),
+                    fills_track,
                     rotation_deg,
+                    camera: None,
+                    word_art: None,
                 })),
             }
         })

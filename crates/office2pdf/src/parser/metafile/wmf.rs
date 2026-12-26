@@ -1,23 +1,26 @@
 //! Windows metafile records (MS-WMF), with or without the placeable header.
 
-use super::dc::{DeviceContext, MM_ANISOTROPIC, Pen, Point, Rgb};
+use super::dc::{DeviceContext, MM_ANISOTROPIC, Pen, Point, Rgb, Tile};
 use super::emf::{average, box_figure};
 use super::shapes::{ArcClosing, Path};
 use super::text::{Font, TextRecord, decode_ansi, paint};
 use super::{read_i16, read_u16, read_u32};
-use crate::parser::emf::bitmap::{DibSource, decode_dib};
+use crate::parser::emf::bitmap::DibSource;
 
 const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 const PLACEABLE_SIZE: usize = 22;
+/// How wide PowerPoint prints a WMF pen of no width, at the picture's own size.
+const HAIRLINE_PT: f64 = 0.14;
 const MAX_OBJECTS: usize = 1 << 16;
 
 #[derive(Clone)]
 enum Object {
-    Brush(Option<Rgb>),
+    Brush(Option<Rgb>, Option<Tile>),
     /// A monochrome pattern takes the text and background colours that hold
     /// when it paints; `share` is the part of it in the background's.
     MonochromePattern {
         share: f64,
+        tile: Option<Tile>,
     },
     Pen(Option<Pen>),
     Font(Font),
@@ -40,26 +43,30 @@ fn header_offset(data: &[u8]) -> Option<usize> {
     (memory_or_disk && read_u16(data, offset + 2)? == 9).then_some(offset)
 }
 
-pub(super) fn play(data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn play(data: &[u8]) -> Option<super::Picture> {
     let header = header_offset(data)?;
     let mut player = Player {
         dc: DeviceContext::new(),
         objects: Vec::new(),
     };
     player.dc.state.mapping.mode = MM_ANISOTROPIC;
+    player.set_units_per_inch(96.0);
     if header > 0 {
         // The placeable header's box is the window until a record sets one.
         let side = |offset: usize| read_i16(data, offset).map(f64::from);
         let (left, top, right, bottom) = (side(6)?, side(8)?, side(10)?, side(12)?);
         player.dc.state.mapping.window_origin = (left, top);
         player.set_window_extent((right - left, bottom - top));
+        if let Some(per_inch) = read_u16(data, 14).filter(|units| *units > 0) {
+            player.set_units_per_inch(f64::from(per_inch));
+        }
     }
     let mut offset = header + 18;
     while let (Some(words), Some(kind)) = (read_u32(data, offset), read_u16(data, offset + 4)) {
         let size = (words as usize).saturating_mul(2);
         // The last record of a truncated file is still played.
         let end = offset.saturating_add(size).min(data.len());
-        if size < 6 || kind == 0 {
+        if size < 6 || kind == 0 || player.dc.is_full() {
             break;
         }
         let _ = player.record(kind, data.get(offset + 6..end)?);
@@ -74,6 +81,12 @@ struct Player {
 }
 
 impl Player {
+    fn set_units_per_inch(&mut self, units: f64) {
+        self.dc.screen_pixel = units / 96.0;
+        self.dc.hatch_pixel = units / 72.0;
+        self.dc.hairline = units * HAIRLINE_PT / 72.0;
+    }
+
     /// The picture shows the first window whole; a later one maps onto the
     /// same viewport.
     fn set_window_extent(&mut self, extent: Point) {
@@ -96,11 +109,15 @@ impl Player {
 
     fn select(&mut self, index: usize) {
         match self.objects.get(index).cloned().flatten() {
-            Some(Object::Brush(brush)) => {
+            Some(Object::Brush(brush, tile)) => {
                 self.dc.state.brush = brush;
+                self.dc.state.tile = tile;
                 self.dc.state.brush_pattern = None;
             }
-            Some(Object::MonochromePattern { share }) => self.dc.state.brush_pattern = Some(share),
+            Some(Object::MonochromePattern { share, tile }) => {
+                self.dc.state.tile = tile;
+                self.dc.state.brush_pattern = Some(share);
+            }
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
             Some(Object::Font(font)) => self.dc.state.font = font,
             Some(Object::Other) | None => {}
@@ -215,15 +232,8 @@ impl Player {
                 );
                 self.dc.figure(figure, closing != ArcClosing::Open, true);
             }
-            0x0415 | 0x0416 => {
-                let [left, top, right, bottom] = sides(0)?;
-                let corners = [(left, top), (right, bottom)];
-                if kind == 0x0416 {
-                    self.dc.intersect_clip_rect(corners);
-                } else {
-                    self.dc.exclude_clip_rect(corners);
-                }
-            }
+            // INTERSECTCLIPRECT and EXCLUDECLIPRECT are left out: PowerPoint
+            // plays a WMF without its clip.
             // SELECTCLIPREGION: only the region that clears the clip is read.
             0x012C if read_u16(body, 0)? == 0 => self.dc.select_clip_region(&[], false),
             0x0220 => self.dc.offset_clip(point(0)?),
@@ -233,24 +243,36 @@ impl Player {
                 self.dc.fill_figure(&pixel, color(0)?);
             }
             0x02FA => {
-                let pen = Pen::new(u32::from(read_u16(body, 0)?), word(1)?, color(6)?);
+                let pen =
+                    Pen::new(u32::from(read_u16(body, 0)?), word(1)?, color(6)?).map(|pen| Pen {
+                        join: "miter",
+                        ..pen
+                    });
                 self.insert(Object::Pen(pen));
             }
             0x02FB => self.insert(Object::Font(read_font(body)?)),
             0x02FC => {
                 let style = read_u16(body, 0)?;
                 let color = color(2)?;
-                self.insert(Object::Brush((style != 1).then_some(color)));
+                let tile = read_u16(body, 6)
+                    .and_then(|hatch| Tile::hatch(u32::from(style), u32::from(hatch)));
+                self.insert(Object::Brush((style != 1).then_some(color), tile));
             }
             0x0142 => {
                 let dib = body.get(4..)?;
-                let image = packed_dib(dib, None);
-                let monochrome = read_u16(dib, 14)? == 1;
+                let image = packed_dib(&mut self.dc, dib, None);
+                // `BS_DIBPATTERN` keeps to the bitmap's own two colours.
+                const BS_DIBPATTERN: u16 = 5;
+                let monochrome = read_u16(dib, 14)? == 1 && read_u16(body, 0)? != BS_DIBPATTERN;
                 self.insert(match image {
                     Some(image) if monochrome => Object::MonochromePattern {
                         share: f64::from(average(&image).0) / 255.0,
+                        tile: Tile::monochrome(image),
                     },
-                    image => Object::Brush(image.map(|image| average(&image))),
+                    image => {
+                        let brush = image.as_ref().map(average);
+                        Object::Brush(brush, image.and_then(Tile::picture))
+                    }
                 });
             }
             0x00F7 | 0x01F9 | 0x06FF => self.insert(Object::Other),
@@ -392,14 +414,18 @@ impl Player {
         if from_bottom && rows > 0 {
             y = rows.saturating_sub(y).saturating_sub(height);
         }
-        let image = packed_dib(dib, Some((x, y, width, height)))?;
+        let image = packed_dib(&mut self.dc, dib, Some((x, y, width, height)))?;
         self.dc.blit(destination, image, rop);
         Some(())
     }
 }
 
 /// A bitmap whose bits follow its header and colour table directly.
-fn packed_dib(dib: &[u8], source: Option<(i32, i32, i32, i32)>) -> Option<image::RgbaImage> {
+fn packed_dib(
+    dc: &mut DeviceContext,
+    dib: &[u8],
+    source: Option<(i32, i32, i32, i32)>,
+) -> Option<image::RgbaImage> {
     const BI_BITFIELDS: u32 = 3;
     let header = read_u32(dib, 0)? as usize;
     let depth = read_u16(dib, 14)?;
@@ -415,7 +441,7 @@ fn packed_dib(dib: &[u8], source: Option<(i32, i32, i32, i32)>) -> Option<image:
         0
     };
     let bits = header.checked_add(masks)?.checked_add(colors * 4)?;
-    decode_dib(
+    dc.decode_dib(
         dib,
         &DibSource {
             bmi_offset: 0,

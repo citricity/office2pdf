@@ -79,17 +79,35 @@ pub(crate) fn generate_drawing(
         minor_font: theme.minor_font,
         major_font: theme.major_font,
     };
-    let texts = nodes
+    let texts: Vec<_> = nodes
         .iter()
         .map(|node| text::TextBlock::build(node, &model, &source))
         .collect();
+    if texts.iter().flatten().any(|text| text.is_cut) {
+        return None;
+    }
     let frame = [frame_emu.0, frame_emu.1].map(|extent| extent as f64 / EMU_PER_MM);
     let mut solver = solve::Solver::new(nodes, &model, texts, frame);
-    solver.solve();
+    if !solver.solve() || hides_all_text(&solver, parts.data) {
+        return None;
+    }
     let styles = styles(parts, theme, colors.as_ref(), quick_style.as_ref());
     let drawing = emit::drawing(&solver, &styles, parts.data);
     let completed = cache::complete(&drawing, (&data, parts.data), &styles, frame_emu, false);
     Some(completed.unwrap_or(drawing))
+}
+
+/// Whether the shapes show nothing of what the diagram says, for want of a
+/// text algorithm in its definition.
+fn hides_all_text(solver: &solve::Solver<'_, '_>, data_xml: &str) -> bool {
+    !(0..solver.nodes.len()).any(|index| solver.prints_text(index))
+        && (solver.model.points.iter())
+            .filter(|point| point.is_node() && point.depth > 0)
+            .filter_map(|point| point.text)
+            .flat_map(|text| text.children_named("p"))
+            .flat_map(|paragraph| &paragraph.children)
+            .flat_map(|run| run.children_named("t"))
+            .any(|text| !text::text_content(text, data_xml).trim().is_empty())
 }
 
 /// A drawing PowerPoint cached, with what it adds to that when it prints, or

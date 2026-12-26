@@ -240,6 +240,22 @@ fn tint_endpoints_preserve_input_or_produce_white() {
     }
 }
 
+/// Saturation goes past full and the channels are clipped instead. PowerPoint
+/// printed this colour as (0, 189, 251), and a clipped saturation leaves the
+/// shaded (0, 168, 214) as it is.
+#[test]
+fn saturation_is_not_clipped_at_full() {
+    let out = apply_color_transforms(
+        Color::new(0x00, 0xAD, 0xDC),
+        &[ColorTransform::Shade(0.94), ColorTransform::SatMod(1.35)],
+    );
+    assert_eq!(out.r, 0);
+    assert!(
+        out.g.abs_diff(189) <= 1 && out.b.abs_diff(251) <= 1,
+        "{out:?}"
+    );
+}
+
 #[test]
 fn shade_scales_in_linear_light_not_on_srgb_bytes() {
     // accent1 #4472C4 shaded 50% is #2F528F in PowerPoint (issue #667). Scaling
@@ -322,6 +338,130 @@ fn hue_and_saturation_offsets_use_drawingml_units() {
     // -3,600,000 is -60 degrees (1/60,000 degree units), rotating cyan to
     // green; removing half its HSL saturation produces #40BF40.
     assert_eq!(parsed.color, Some(Color::new(64, 191, 64)));
+}
+
+/// The colours PowerPoint for Windows printed.
+#[test]
+fn every_transform_gives_powerpoints_colour() {
+    let printed = [
+        // A grey keeps no hue for the saturation after it, in Word and Excel
+        // neither: SmartArt that goes from one accent to another starts so.
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="2710599"/><a:satOff val="100000"/><a:lumOff val="-14706"/>"#,
+            "B43500",
+        ),
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="1355300"/><a:satOff val="50000"/><a:lumOff val="-7353"/>"#,
+            "AD6300",
+        ),
+        (
+            "808080",
+            r#"<a:hue val="7200000"/><a:sat val="50000"/>"#,
+            "BF4000",
+        ),
+        (
+            "808080",
+            r#"<a:sat val="50000"/><a:hue val="7200000"/>"#,
+            "00BF00",
+        ),
+        (
+            "4472C4",
+            r#"<a:satOff val="100000"/><a:satOff val="-50000"/>"#,
+            "4067BF",
+        ),
+        ("0E5580", r#"<a:hueMod val="50000"/>"#, "30800D"),
+        ("0E5580", r#"<a:hueMod val="90000"/>"#, "0D7B80"),
+        ("0E5580", r#"<a:hueMod val="124000"/>"#, "220D80"),
+        ("0E5580", r#"<a:hueMod val="150000"/>"#, "800D79"),
+        ("0E5580", r#"<a:hueMod val="200000"/>"#, "80630D"),
+        ("0E5580", r#"<a:hueMod val="300000"/>"#, "1D0D80"),
+        ("0E5580", r#"<a:hueMod val="370000"/>"#, "80460D"),
+        ("0E5580", r#"<a:hue val="0"/>"#, "800D0D"),
+        ("0E5580", r#"<a:hue val="7200000"/>"#, "0D800D"),
+        ("0E5580", r#"<a:hue val="21000000"/>"#, "800D20"),
+        ("0E5580", r#"<a:hueOff val="6000000"/>"#, "800D7A"),
+        ("0E5580", r#"<a:hueOff val="-6000000"/>"#, "2E800D"),
+        ("0E5580", r#"<a:hueOff val="18000000"/>"#, "0D8039"),
+        ("0E5580", r#"<a:sat val="50000"/>"#, "22506A"),
+        ("808080", r#"<a:sat val="50000"/>"#, "BE4000"),
+        ("0E5580", r#"<a:lum val="50000"/>"#, "1899E6"),
+        ("0E5580", r#"<a:satOff val="30000"/>"#, "005A94"),
+        ("808080", r#"<a:satOff val="30000"/>"#, "A65A00"),
+        ("0E5580", r#"<a:satOff val="-30000"/>"#, "22506B"),
+        ("808080", r#"<a:satOff val="-30000"/>"#, "5AA6FF"),
+        ("0E5580", "<a:comp/>", "80390D"),
+        ("0E5580", "<a:inv/>", "FFF5E4"),
+        ("808080", "<a:inv/>", "E4E5E4"),
+        ("0E5580", "<a:gray/>", "484848"),
+        ("0E5580", "<a:gamma/>", "429CBB"),
+        ("0E5580", "<a:invGamma/>", "001737"),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:shade val="46275"/><a:invGamma/>"#,
+            "05273A",
+        ),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:tint val="50000"/><a:invGamma/>"#,
+            "85AABE",
+        ),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:tint val="0"/><a:invGamma/>"#,
+            "FFFFFF",
+        ),
+        (
+            "0E5580",
+            r#"<a:shade val="62000"/><a:hueMod val="108000"/><a:satMod val="164000"/><a:lumMod val="69000"/>"#,
+            "00175B",
+        ),
+        (
+            "0E5580",
+            r#"<a:tint val="96000"/><a:hueMod val="90000"/><a:satMod val="130000"/><a:lumMod val="134000"/>"#,
+            "44B3C2",
+        ),
+        ("0E5580", r#"<a:red val="40000"/>"#, "AA5480"),
+        ("0E5580", r#"<a:redMod val="50000"/>"#, "075480"),
+        ("0E5580", r#"<a:redOff val="30000"/>"#, "955480"),
+        ("0E5580", r#"<a:green val="40000"/>"#, "0DAA80"),
+        ("0E5580", r#"<a:greenMod val="50000"/>"#, "0D3B80"),
+        ("0E5580", r#"<a:blueOff val="30000"/>"#, "0D54BD"),
+        ("0E5580", r#"<a:blueMod val="50000"/>"#, "0D545C"),
+        (
+            "0E5580",
+            r#"<a:tint val="45000"/><a:satMod val="200000"/>"#,
+            "BCC8DA",
+        ),
+        ("0E5580", r#"<a:lumMod val="300000"/>"#, "B3DDF7"),
+    ];
+    for (color, transforms, expected) in printed {
+        let xml = format!(r#"<a:srgbClr val="{color}">{transforms}</a:srgbClr>"#);
+        let (colors, aliases) = scheme_with(&[], &[]);
+        let ours = parse_first_color(&xml, &colors, &aliases).color.unwrap();
+        let expected = parse_hex_color(expected).unwrap();
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+        assert!(
+            near(ours.r, expected.r) && near(ours.g, expected.g) && near(ours.b, expected.b),
+            "{xml}: {ours:?}, not {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn opacity_is_set_scaled_and_shifted_in_turn() {
+    let alpha = |transforms: &str| {
+        let (colors, aliases) = scheme_with(&[], &[]);
+        let xml = format!(r#"<a:srgbClr val="4472C4">{transforms}</a:srgbClr>"#);
+        parse_first_color(&xml, &colors, &aliases).alpha
+    };
+    assert_eq!(alpha(r#"<a:alphaMod val="50000"/>"#), Some(0.5));
+    assert_eq!(alpha(r#"<a:alphaOff val="-25000"/>"#), Some(0.75));
+    let both = r#"<a:alpha val="50000"/><a:alphaMod val="50000"/>"#;
+    assert_eq!(alpha(both), Some(0.25));
+    assert_eq!(alpha(r#"<a:alphaMod val="900000"/>"#), Some(1.0));
+    assert_eq!(alpha("<a:alphaMod/><a:alphaOff/>"), None);
 }
 
 #[test]
@@ -570,4 +710,39 @@ fn the_font_class_sweep_skips_theme_slots() {
     assert!(!out.contains_key("+mj-lt"));
     // First declaration wins, so a later contradictory one cannot flip it.
     assert_eq!(out.len(), 1);
+}
+
+/// The fill Office's own theme gives a gradient stop states its tint last, and
+/// a tint after a `lumMod` is not one before it. Both are what PowerPoint and
+/// Excel painted.
+#[test]
+fn transforms_apply_in_the_order_they_are_written() {
+    use ColorTransform::{LumMod, LumOff, SatMod, Shade, Tint};
+    let blue = Color::new(0x5B, 0x9B, 0xD5);
+    let brick = Color::new(0xC0, 0x50, 0x20);
+    let cases: [(Color, &[ColorTransform], [u8; 3]); 8] = [
+        (
+            blue,
+            &[LumMod(1.1), SatMod(1.05), Tint(0.67)],
+            [176, 202, 233],
+        ),
+        (
+            blue,
+            &[Tint(0.67), SatMod(1.05), LumMod(1.1)],
+            [198, 217, 237],
+        ),
+        (blue, &[LumMod(0.75), Tint(0.5)], [189, 201, 222]),
+        (blue, &[Tint(0.5), LumMod(0.75)], [115, 155, 208]),
+        (blue, &[LumOff(0.4), LumMod(0.6)], [92, 155, 212]),
+        (brick, &[SatMod(1.5), Shade(0.6)], [184, 48, 0]),
+        (brick, &[Tint(0.5), Shade(0.5)], [166, 142, 137]),
+        (brick, &[SatMod(3.0), Tint(0.37)], [255, 208, 208]),
+    ];
+    for (color, transforms, [red, green, blue]) in cases {
+        let out = apply_color_transforms(color, transforms);
+        assert!(
+            out.r.abs_diff(red) <= 1 && out.g.abs_diff(green) <= 1 && out.b.abs_diff(blue) <= 1,
+            "{transforms:?}: {out:?}"
+        );
+    }
 }

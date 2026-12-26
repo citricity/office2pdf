@@ -38,6 +38,8 @@ mod table_header;
 mod table_style;
 #[path = "docx_context_vml.rs"]
 mod vml;
+#[path = "docx_context_wordart.rs"]
+mod word_art;
 #[path = "docx_context_word_wrap.rs"]
 mod word_wrap;
 #[path = "docx_context_wrap.rs"]
@@ -72,6 +74,7 @@ pub(super) use table_header::TableHeaderContext;
 pub(super) use table_header::scan_table_headers;
 pub(super) use table_style::{ResolvedTableStyle, TableStyleContext, apply_table_text_style};
 pub(super) use vml::{VmlTextBoxContext, VmlTextBoxInfo, horizontal_rule};
+pub(super) use word_art::{ArtHost, WordArt, WordArtReader};
 pub(super) use word_wrap::{WordWrapContext, scan_style_word_wrap};
 pub(super) use wrap::{WrapContext, build_wrap_context_from_xml};
 

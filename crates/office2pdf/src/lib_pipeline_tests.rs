@@ -32,6 +32,20 @@ fn test_format_detection_all_supported_extensions() {
 }
 
 #[test]
+fn a_panic_of_the_pdf_export_is_an_ordinary_error() {
+    let error = crate::pipeline::catch_panic::<()>(|| {
+        let ranges: Vec<usize> = Vec::new();
+        panic!("byte range starts at {} but ends at 0", ranges.len() + 1)
+    })
+    .expect_err("no panic passes");
+    assert_eq!(
+        error.to_string(),
+        "render error: the conversion panicked: byte range starts at 1 but ends at 0"
+    );
+    assert!(crate::pipeline::catch_panic(|| Ok(1)).is_ok());
+}
+
+#[test]
 fn test_convert_bytes_propagates_parse_error() {
     for format in [Format::Docx, Format::Pptx, Format::Xlsx] {
         let result = convert_bytes(b"fake", format, &ConvertOptions::default());
@@ -327,6 +341,24 @@ fn bundled_sans_families_are_loaded_only_for_their_document_requests() {
             stand_in.requested
         );
     }
+
+    // Slides have more of them, which leave Word's and Excel's text alone.
+    let loaded = |document: &Document| {
+        let mut fonts = Vec::new();
+        extend_office_stand_ins(&mut fonts, document, |_| false);
+        fonts.len()
+    };
+    let mut slides = document("Calibri Light");
+    assert_eq!(loaded(&slides), 0);
+    slides.pages.push(Page::Fixed(FixedPage {
+        size: PageSize::default(),
+        elements: Vec::new(),
+        background_color: None,
+        background_gradient: None,
+        links: Vec::new(),
+    }));
+    // Its own, two faces each for Arial's and Calibri's Hebrew, and the maths.
+    assert_eq!(loaded(&slides), 6);
 
     // Aptos and Aptos Narrow have stand-ins of one family; both must load.
     let mut both = load_additional_fonts(&options).expect("load default fonts");

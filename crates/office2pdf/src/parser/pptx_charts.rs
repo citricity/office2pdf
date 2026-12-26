@@ -2,6 +2,7 @@
 //! for itself, and the paints, outlines and shadows its `c:style` picks from
 //! that theme.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 
@@ -17,13 +18,18 @@ use super::theme::{
     resolve_fill_ref, resolve_scheme_color, resolve_theme_line_color,
 };
 use crate::ir::{
-    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartLine, ChartMarkLook,
-    ChartStyleLook, Color, GradientFill,
+    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartGrouping, ChartLine,
+    ChartMarkLook, ChartStyleLook, ChartType, ChartValueAxisRole, Color, GradientFill, Shadow,
 };
+use crate::parser::drawingml::SchemeColors;
 
-/// The size of an automatic marker, and the weight of an automatic line, of
-/// the chart styles that shade their marks.
-const SHADED_STYLE_LINE_PT: f64 = 3.75;
+/// The weight of an automatic series line in weights of the theme's first
+/// line: in the chart styles that shade their marks, and in the others.
+const SHADED_STYLE_LINE_WEIGHTS: f64 = 5.0;
+const PLAIN_STYLE_LINE_WEIGHTS: f64 = 3.0;
+
+/// The weight of the first line of Office's own themes, in points.
+const THEME_LINE_PT: f64 = 0.75;
 
 /// The theme and colour map of the chart at `chart_path`: the slide's, with
 /// what the chart's own theme part (`themeOverride`) and `c:clrMapOvr` put in
@@ -106,6 +112,25 @@ fn own_color_map(chart_xml: &str) -> Option<ColorMapData> {
     }
 }
 
+/// Give a title the file says nothing of, a lone series' name, the look the
+/// chart's style part has for titles, save what the chart's own text states.
+pub(super) fn apply_style_title(chart: &mut Chart, style: &str, scheme: &SchemeColors<'_>) {
+    if chart.title.is_some() || chart.has_automatic_title || chart.auto_title_deleted {
+        return;
+    }
+    let Some(mut look) = crate::parser::chart::style_title_look(style, scheme) else {
+        return;
+    };
+    if chart.text_style.size_pt.is_some() {
+        look.size_pt = None;
+    }
+    look.bold = chart.text_style.bold.or(look.bold);
+    if chart.text_style.color.is_some() {
+        (look.color, look.alpha) = (None, None);
+    }
+    chart.title_text_style = look;
+}
+
 /// Give every series what the chart's style (`c:style`) draws an automatic
 /// mark with. Each automatic colour of the chart stands for `phClr` in the
 /// theme's first line style, and in styles 17 to 32 in its third fill style
@@ -113,9 +138,16 @@ fn own_color_map(chart_xml: &str) -> Option<ColorMapData> {
 pub(super) fn apply_style_look(
     chart: &mut Chart,
     chart_xml: &str,
+    written_before_2010: bool,
     theme: &ThemeData,
     map: &ColorMapData,
 ) {
+    let theme_line_pt: f64 = theme
+        .line_styles
+        .first()
+        .map(|line| line.width_emu as f64 / 12_700.0)
+        .filter(|width| *width > 0.0)
+        .unwrap_or(THEME_LINE_PT);
     let style: i64 = chart.axis_details.chart_style.unwrap_or(2) % 100;
     let shaded: bool = (17..=32).contains(&style) || style > 40;
     let effect: i64 = match style {
@@ -134,7 +166,7 @@ pub(super) fn apply_style_look(
     }
     color_series_by_index(chart, chart_xml, style);
     let palette: Vec<Color> = crate::render::typst_gen::automatic_chart_palette(chart);
-    let marks: Vec<ChartMarkLook> = palette
+    let marks: Arc<[ChartMarkLook]> = palette
         .into_iter()
         .map(|color| ChartMarkLook {
             color,
@@ -158,16 +190,171 @@ pub(super) fn apply_style_look(
     let look: Arc<ChartStyleLook> = Arc::new(ChartStyleLook {
         marks,
         shadow: resolve_effect_ref(effect, None, theme, map),
-        line_pt: shaded.then_some(SHADED_STYLE_LINE_PT),
+        line_pt: Some(
+            theme_line_pt
+                * if shaded {
+                    SHADED_STYLE_LINE_WEIGHTS
+                } else {
+                    PLAIN_STYLE_LINE_WEIGHTS
+                },
+        ),
     });
-    for series in &mut chart.series {
-        series.style_look = Some(look.clone());
+    // A scatter family laid over the chart is kept apart from its series.
+    let (apart_at, apart): (usize, usize) = (chart.axis_details.xy_group.as_ref())
+        .map_or((usize::MAX, 0), |group| (group.at, group.series.len()));
+    let own_shadows: HashMap<usize, Option<Shadow>> =
+        own_shadows(chart_xml, chart.series.len() + apart, theme, map);
+    for (series_index, series) in chart.series.iter_mut().enumerate() {
+        let place: usize = series_index + if series_index < apart_at { 0 } else { apart };
+        series.style_look = Some(match own_shadows.get(&place) {
+            Some(own) => Arc::new(ChartStyleLook {
+                shadow: own.clone(),
+                marks: look.marks.clone(),
+                line_pt: look.line_pt,
+            }),
+            None => look.clone(),
+        });
         if shaded {
             // Only plain automatic fills turn white below the axis.
             series.invert_if_negative.get_or_insert(false);
         }
     }
-    apply_style_chrome(chart, style, chart_xml, text, light);
+    // A file of a later version that names its style for old versions alone,
+    // or none at all, draws its lines in the plain text colour.
+    let plain: bool =
+        !written_before_2010 && !chart_xml.contains("c14:style ") && (1..=32).contains(&style);
+    let line_of = |share: f64| -> Color {
+        if plain {
+            return text;
+        }
+        let tinted: Color = tint(text, Color::new(255, 255, 255), share);
+        resolve_theme_line_color(1, tinted, theme, map).unwrap_or(tinted)
+    };
+    let lines = ChromeLines {
+        width_pt: theme_line_pt,
+        major: line_of(0.75),
+        minor: line_of(0.5),
+        text,
+    };
+    apply_style_chrome(chart, style, &lines, light);
+    // On a dark slide the text is light; black needs no saying.
+    if text != Color::new(0, 0, 0) {
+        chart.text_style.color.get_or_insert(text);
+    }
+    apply_theme_line_width(chart, theme_line_pt);
+}
+
+/// The shadow each of the chart's `count` series states for its marks, by its
+/// place in the file. One that states a list of effects without a shadow has
+/// none, whatever the chart's style gives the others.
+fn own_shadows(
+    chart_xml: &str,
+    count: usize,
+    theme: &ThemeData,
+    map: &ColorMapData,
+) -> HashMap<usize, Option<Shadow>> {
+    let mut found: HashMap<usize, Option<Shadow>> = HashMap::new();
+    if !chart_xml.contains("effectLst") {
+        return found;
+    }
+    let mut reader = Reader::from_str(chart_xml);
+    let mut seen: usize = 0;
+    // How deep the reader stands in a series, and whether in its own shape
+    // properties.
+    let mut depth: usize = 0;
+    let mut in_shape: bool = false;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref e) => match (depth, e.local_name().as_ref()) {
+                (0, b"ser") => {
+                    seen += 1;
+                    depth = 1;
+                }
+                (0, _) => {}
+                (2, b"effectLst") if in_shape => {
+                    // Reads the list's end too.
+                    let effects = super::effects::read_effects(&mut reader, theme, map);
+                    found.insert(seen - 1, effects.unposed_shadow());
+                }
+                (_, name) => {
+                    in_shape = in_shape || (depth == 1 && name == b"spPr");
+                    depth += 1;
+                }
+            },
+            Event::Empty(ref e)
+                if in_shape && depth == 2 && e.local_name().as_ref() == b"effectLst" =>
+            {
+                found.insert(seen - 1, None);
+            }
+            Event::End(_) if depth > 0 => {
+                depth -= 1;
+                in_shape = in_shape && depth > 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if seen != count {
+        found.clear();
+    }
+    found
+}
+
+/// The automatic lines of a chart style.
+struct ChromeLines {
+    width_pt: f64,
+    /// Of the axes and the major gridlines.
+    major: Color,
+    /// Of the minor gridlines.
+    minor: Color,
+    text: Color,
+}
+
+/// Give every line of the chart that states no width of its own the width of
+/// the theme's first line.
+fn apply_theme_line_width(chart: &mut Chart, theme_line_pt: f64) {
+    if (theme_line_pt - THEME_LINE_PT).abs() < 0.01 {
+        return;
+    }
+    let details = &mut chart.axis_details;
+    let of_series = chart.series.iter_mut().flat_map(|series| {
+        std::iter::once(&mut series.marker_style.line)
+            .chain(series.trendlines.iter_mut().map(|trend| &mut trend.line))
+            .chain(series.error_bars.iter_mut().map(|bars| &mut bars.line))
+    });
+    for line in [
+        &mut chart.category_axis_line,
+        &mut chart.value_axis_line,
+        &mut chart.major_gridline_line,
+    ]
+    .into_iter()
+    .chain(details.category_gridline.as_mut())
+    .chain(details.value_gridline.as_mut())
+    .chain(details.pose.category_minor_gridline.as_mut())
+    .chain(details.pose.value_minor_gridline.as_mut())
+    .chain(details.joins.iter_mut().flat_map(|group| {
+        [&mut group.high_low_lines, &mut group.drop_lines]
+            .into_iter()
+            .flatten()
+    }))
+    .chain(details.stack_lines.as_mut())
+    .chain(chart.data_table.as_mut().map(|table| &mut table.line))
+    .chain(of_series)
+    {
+        match line {
+            ChartLine::Automatic => {
+                *line = ChartLine::Explicit {
+                    width_pt: Some(theme_line_pt),
+                    color: None,
+                    alpha: None,
+                }
+            }
+            ChartLine::Explicit { width_pt, .. } => {
+                width_pt.get_or_insert(theme_line_pt);
+            }
+            ChartLine::Suppressed => {}
+        }
+    }
 }
 
 /// An automatic colour goes by the series' `c:idx`, not by its place in the
@@ -200,27 +387,38 @@ fn color_series_by_index(chart: &mut Chart, chart_xml: &str, style: i64) {
 
 /// What a chart style draws round the marks: the lines of the axes and the
 /// grid and, from style 33 on, the plot area, the frame and the text.
-fn apply_style_chrome(chart: &mut Chart, style: i64, chart_xml: &str, text: Color, light: Color) {
+fn apply_style_chrome(chart: &mut Chart, style: i64, lines: &ChromeLines, light: Color) {
     let white = Color::new(255, 255, 255);
-    // A style the file states for old versions alone draws its lines in the
-    // plain text colour.
-    let plain: bool = chart_xml.contains("c:style ") && !chart_xml.contains("c14:style ");
-    let line: Color = if plain && style <= 32 {
-        text
-    } else {
-        tint(text, white, 0.7616)
-    };
-    let automatic: Color = Color::new(0x86, 0x86, 0x86);
-    if line != automatic && style <= 40 {
-        for part in [
+    let (line, text): (Color, Color) = (lines.major, lines.text);
+    if style <= 40 {
+        let details = &mut chart.axis_details;
+        for (part, line) in [
             &mut chart.category_axis_line,
             &mut chart.value_axis_line,
             &mut chart.major_gridline_line,
         ]
         .into_iter()
-        .chain(chart.axis_details.value_gridline.as_mut())
-        .chain(chart.axis_details.category_gridline.as_mut())
-        {
+        .chain(details.value_gridline.as_mut())
+        .chain(details.category_gridline.as_mut())
+        .chain(chart.data_table.as_mut().map(|table| &mut table.line))
+        .map(|part| (part, lines.major))
+        .chain(
+            details
+                .pose
+                .category_minor_gridline
+                .as_mut()
+                .into_iter()
+                .chain(details.pose.value_minor_gridline.as_mut())
+                .map(|part| (part, lines.minor)),
+        )
+        // What joins the points is as dark as the text.
+        .chain(
+            (details.joins.iter_mut())
+                .flat_map(|group| [&mut group.high_low_lines, &mut group.drop_lines])
+                .chain([&mut details.stack_lines])
+                .flatten()
+                .map(|part| (part, lines.text)),
+        ) {
             if *part == ChartLine::Automatic {
                 *part = ChartLine::Explicit {
                     width_pt: None,
@@ -255,7 +453,7 @@ fn apply_style_chrome(chart: &mut Chart, style: i64, chart_xml: &str, text: Colo
         chart.text_style.color.get_or_insert(light);
     } else if chart.chart_area_outline == ChartAreaOutline::Default {
         chart.chart_area_outline = ChartAreaOutline::Explicit {
-            width_pt: Some(0.75),
+            width_pt: Some(lines.width_pt),
             color: Some(line),
         };
     }
@@ -305,15 +503,17 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
     Some(ChartAreaGradient {
         start: first.color,
         end: last.color,
-        radial: false,
+        path: None,
+        focus: (0.5, 0.5),
         angle_deg: gradient.angle,
         stop_positions: (first.position, settled),
         stop_opacities: (1.0, 1.0),
+        middle: Default::default(),
     })
 }
 
-/// The relationship id of the picture stretched over the chart area: the
-/// `a:blipFill` of the chart space's own `c:spPr`.
+/// The `a:blipFill` of the chart space's own `c:spPr`, which stretches a picture
+/// over the chart area or repeats it there.
 pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(chart_xml);
     let mut path: Vec<Vec<u8>> = Vec::new();
@@ -328,7 +528,15 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
                         b"blip" => {
                             picture = crate::parser::xml_util::get_attr_str(e, b"r:embed");
                         }
-                        b"stretch" => return picture,
+                        b"stretch" => {
+                            let stretch = "<a:stretch><a:fillRect/></a:stretch>";
+                            return picture.map(|rid| picture_fill(&rid, stretch));
+                        }
+                        b"tile" => {
+                            let written = String::from_utf8_lossy(e.attributes_raw());
+                            let tile: String = format!("<a:tile{written}/>");
+                            return picture.map(|rid| picture_fill(&rid, &tile));
+                        }
                         _ => {}
                     }
                 }
@@ -345,13 +553,12 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
     }
 }
 
-/// Whether any text of the chart states a size to kern from: `kern="1200"`,
-/// as opposed to none or `kern="0"`.
-fn states_kerning(chart_xml: &str) -> bool {
-    chart_xml
-        .split(" kern=\"")
-        .skip(1)
-        .any(|rest| !rest.starts_with("0\""))
+fn picture_fill(rid: &str, placement: &str) -> String {
+    let rid: String = rid
+        .chars()
+        .filter(|letter| !matches!(letter, '"' | '<' | '&'))
+        .collect();
+    format!(r#"<a:blipFill><a:blip r:embed="{rid}"/>{placement}</a:blipFill>"#)
 }
 
 /// Whether the chart may hold Hebrew, Arabic or their like. The shaper returns
@@ -413,16 +620,159 @@ fn overlays_stated(chart_xml: &str) -> (bool, bool) {
 const MAX_LEVELS: usize = 16;
 const MAX_CATEGORIES: usize = 100_000;
 
+/// Stand the bars of a group on one another as its own grouping says, where it
+/// is another than the chart's: columns side by side on one axis and stacked
+/// on the other.
+fn stack_bar_groups(chart: &mut Chart) {
+    let whole: f64 = if chart.grouping == ChartGrouping::PercentStacked {
+        100.0
+    } else {
+        1.0
+    };
+    for group in chart.axis_details.bar_groups.clone() {
+        let Some(series) = chart.series.get_mut(group.series) else {
+            continue;
+        };
+        if group.grouping == chart.grouping {
+            continue;
+        }
+        let points: usize = (series.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+        // How high the positive and how deep the negative values stand.
+        let mut sums: Vec<(f64, f64)> = vec![(0.0, 0.0); points];
+        let shares: bool = group.grouping == ChartGrouping::PercentStacked;
+        let units: Vec<f64> = (0..points)
+            .map(|index| {
+                let total: f64 = (series.iter())
+                    .filter_map(|entry| entry.value_at_point(index))
+                    .map(f64::abs)
+                    .sum();
+                match shares {
+                    true if total > 0.0 => whole / total,
+                    true => 0.0,
+                    false => whole,
+                }
+            })
+            .collect();
+        for entry in series {
+            let mut drawn = crate::ir::ChartDrawnValues {
+                values: vec![f64::NAN; entry.values.len()],
+                units: units[..entry.values.len()].to_vec(),
+                shares,
+                bases: Vec::new(),
+            };
+            if group.grouping == ChartGrouping::Clustered {
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    *height = entry.value_at_point(index).unwrap_or(f64::NAN) * whole;
+                }
+            } else {
+                drawn.bases = vec![0.0; entry.values.len()];
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    let Some(value) = entry.value_at_point(index) else {
+                        continue;
+                    };
+                    let (above, below) = &mut sums[index];
+                    let sum: &mut f64 = if value < 0.0 { below } else { above };
+                    drawn.bases[index] = *sum * units[index];
+                    *sum += value;
+                    *height = *sum * units[index];
+                }
+            }
+            entry.drawn = Some(drawn);
+        }
+    }
+}
+
 /// What the chart part says that the shared chart model leaves out: the
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
     chart.axis_details.on_slide = true;
-    chart.axis_details.unkerned = !states_kerning(chart_xml) && !may_run_right_to_left(chart_xml);
+    // PowerPoint kerns the titles alone, whatever the chart's text states.
+    chart.axis_details.unkerned = !may_run_right_to_left(chart_xml);
     let (title, legend) = overlays_stated(chart_xml);
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;
         chart.axis_details.legend_overlay |= !legend;
+        // Nor is a lone series' name printed over a chart that says nothing
+        // of a title.
+        chart.auto_title_deleted |=
+            !chart.has_automatic_title && !chart_xml.contains("autoTitleDeleted");
     }
+    if title_names_nothing(chart_xml) {
+        chart.auto_title_deleted = true;
+    }
+    if let Some(axis) = &chart.secondary_value_axis
+        && axis.deleted != chart.value_axis_deleted
+        && chart.grouping != ChartGrouping::PercentStacked
+        && (chart.series.iter())
+            .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
+            .all(|series| {
+                matches!(
+                    chart.plot_type_of(series),
+                    ChartType::Line | ChartType::Area
+                ) && (chart.grouping == ChartGrouping::Clustered
+                    || series.drawn.is_some()
+                    || *chart.plot_type_of(series) != chart.chart_type)
+            })
+    {
+        // PowerPoint reads what a deleted axis had against the one left. Bars
+        // stay a group of their own, which the layout sees to. The title of
+        // the deleted one still prints, on its own side.
+        chart.axis_details.secondary_value_title_alone = true;
+        if let Some(left) = chart.secondary_value_axis.take()
+            && !left.deleted
+        {
+            chart.value_axis_deleted = false;
+            chart.value_axis_number_format = left.number_format;
+            chart.value_axis_major_unit = left.major_unit;
+            chart.value_axis_min = left.min;
+            chart.value_axis_max = left.max;
+            chart.value_axis_major_tick_mark = left.major_tick_mark;
+            chart.value_axis_line = left.line;
+            chart.value_axis_text_font_family = left.text_font_family;
+            chart.value_axis_text_style = left.text_style;
+            let details = &mut chart.axis_details;
+            details.value_labels_hidden = details.secondary_value_labels_hidden;
+            details.value_unit = details.secondary_value_unit.take();
+            std::mem::swap(
+                &mut details.stated_value_title,
+                &mut details.secondary_value_title,
+            );
+            std::mem::swap(
+                &mut details.value_title_turn,
+                &mut details.secondary_value_title_turn,
+            );
+            std::mem::swap(
+                &mut details.typefaces.value_title,
+                &mut details.typefaces.secondary_value_title,
+            );
+            let marks = std::mem::take(&mut details.secondary_value_marks);
+            details.value_labels_at_edge = marks.labels_at_edge;
+            // The gridlines of a deleted axis stay as well.
+            details.value_gridline = marks.gridline.or(details.value_gridline);
+            details.pose.value_labels_high = marks.labels_high;
+            details.pose.value_minor_gridline =
+                (marks.minor_gridline).or(details.pose.value_minor_gridline);
+            details.pose.value_minor_tick_mark = marks.minor_tick_mark;
+            details.pose.value_minor_unit = marks.minor_unit;
+            details.pose.value_reversed = details.pose.secondary_value_reversed;
+            details.pose.value_crossing = match left.side {
+                crate::ir::ValueAxisSide::Left => crate::ir::ChartAxisCrossing::Minimum,
+                _ => crate::ir::ChartAxisCrossing::Maximum,
+            };
+            std::mem::swap(
+                &mut chart.axis_title_styles.value,
+                &mut details.secondary_value_title_style,
+            );
+            chart.major_gridline_line = (details.value_gridline)
+                .or(details.category_gridline)
+                .unwrap_or(ChartLine::Suppressed);
+            chart.value_axis_title = details.stated_value_title.clone();
+        }
+        for series in &mut chart.series {
+            series.value_axis = ChartValueAxisRole::Primary;
+        }
+    }
+    stack_bar_groups(chart);
     chart.axis_details.radar_filled = chart_xml.contains("radarStyle val=\"filled\"");
     let Some((count, mut levels)) = category_levels(chart_xml) else {
         return;
@@ -445,6 +795,42 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
     }
     chart.categories = categories;
     chart.axis_details.category_levels = levels;
+}
+
+/// Whether the chart's title states a text that is empty, or takes the name of
+/// a lone series whose own is. Excel falls back on a placeholder there; a
+/// slide shows no title.
+fn title_names_nothing(chart_xml: &str) -> bool {
+    /// The text of the elements `tag` names in `xml`.
+    fn text_in(xml: &str, tag: &str) -> bool {
+        xml.split(tag)
+            .skip(1)
+            .filter_map(|rest| rest.split_once('>')?.1.split_once('<'))
+            .any(|(text, _)| !text.trim().is_empty())
+    }
+    let element = |name: &str, xml: &str| -> Option<String> {
+        let (_, rest) = xml.split_once(&format!("<{name}>"))?;
+        Some(rest.split_once(&format!("</{name}>"))?.0.to_string())
+    };
+    let before_plot: &str = chart_xml
+        .split_once("<c:plotArea>")
+        .map_or("", |(before, _)| before);
+    let Some(title) = element("c:title", before_plot) else {
+        return false;
+    };
+    let named = |tx: &str| text_in(tx, "<a:t") || text_in(tx, "<c:v");
+    if let Some(tx) = element("c:tx", &title) {
+        return !named(&tx);
+    }
+    chart_xml.matches("<c:ser>").count() == 1
+        && element("c:ser", chart_xml)
+            .and_then(|series| {
+                let head: &str = series
+                    .split_once("<c:val>")
+                    .map_or(&*series, |(head, _)| head);
+                element("c:tx", head)
+            })
+            .is_some_and(|tx| !named(&tx))
 }
 
 /// The first multi-level category cache: how many categories it has, and the

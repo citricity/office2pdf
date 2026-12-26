@@ -2,7 +2,8 @@
 //!
 //! A warp is either a set of bands, each a top and a bottom line between which
 //! the text is stretched, or a set of tracks that the text runs along at its
-//! own size. The presets' guides are those of `presetTextWarpDefinitions`.
+//! own size. The presets' guides are those of `presetTextWarpDefinitions`,
+//! but for the two of old-style (VML) WordArt that are unlike any of them.
 
 use std::f64::consts::{PI, TAU};
 
@@ -76,10 +77,9 @@ impl Track {
     }
 
     fn arc(ellipse: Ellipse, start: f64, sweep: f64) -> Self {
-        let (from, to) = (ellipse.parameter(start), ellipse.parameter(start + sweep));
         Self::through(
             (0..=ARC_STEPS)
-                .map(|step| ellipse.point(from + (to - from) * step as f64 / ARC_STEPS as f64)),
+                .map(|step| ellipse.point(start + sweep * step as f64 / ARC_STEPS as f64)),
         )
     }
 
@@ -120,7 +120,8 @@ fn interpolate(points: &[(f64, Dot)], at: f64) -> (Dot, Dot) {
     ((a.0 + step.0 * share, a.1 + step.1 * share), direction)
 }
 
-/// Angles are in radians, clockwise from the right as DrawingML has them.
+/// Angles are in radians, clockwise from the right as DrawingML has them, but
+/// of the ellipse's own parameter: PowerPoint does not turn them into rays.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ellipse {
     centre: Dot,
@@ -128,16 +129,6 @@ struct Ellipse {
 }
 
 impl Ellipse {
-    /// The ellipse's own parameter for a ray at `angle`.
-    fn parameter(&self, angle: f64) -> f64 {
-        let turns: f64 = (angle / PI).round() * PI;
-        if self.radii.0 <= 0.0 || self.radii.1 <= 0.0 {
-            return angle;
-        }
-        let rest: f64 = angle - turns;
-        turns + (self.radii.0 * rest.sin()).atan2(self.radii.1 * rest.cos())
-    }
-
     fn point(&self, parameter: f64) -> Dot {
         (
             self.centre.0 + self.radii.0 * parameter.cos(),
@@ -267,6 +258,8 @@ pub(super) fn warp_outline(
             sweep: full(over(start).1),
         },
     };
+    // A ring ends as far below the middle as it starts above it.
+    let round = |start: f64| -> f64 { full((-2.0 * start).rem_euclid(TAU)) };
     // The same along the bottom, from left to right.
     let bottom_arc = |end: f64| Course {
         stack: Stack::First,
@@ -343,14 +336,17 @@ pub(super) fn warp_outline(
         }
         "textArchUp" => Some(WarpOutline::Courses(vec![top_arc(angle(10_800_000.0))])),
         "textArchDown" => Some(WarpOutline::Courses(vec![bottom_arc(angle(0.0))])),
-        "textCircle" => Some(WarpOutline::Courses(vec![Course {
-            stack: Stack::Last,
-            shape: CourseShape::Arc {
-                ellipse: whole,
-                start: angle(10_800_000.0),
-                sweep: TAU,
-            },
-        }])),
+        "textCircle" => {
+            let start: f64 = angle(10_800_000.0);
+            Some(WarpOutline::Courses(vec![Course {
+                stack: Stack::Last,
+                shape: CourseShape::Arc {
+                    ellipse: whole,
+                    start,
+                    sweep: round(start),
+                },
+            }]))
+        }
         "textButton" => {
             let start: f64 = angle(10_800_000.0);
             Some(WarpOutline::Courses(vec![
@@ -362,18 +358,26 @@ pub(super) fn warp_outline(
                         to: (w, h / 2.0),
                     },
                 },
-                bottom_arc((PI - start).rem_euclid(TAU)),
+                bottom_arc((start - PI).rem_euclid(TAU)),
             ]))
         }
-        "textArchUpPour" | "textCirclePour" => {
+        "textArchUpPour" | "textArchDownPour" | "textCirclePour" => {
             let inside: f64 = second(50_000.0, 0.0, 99_000.0);
             let inner = Ellipse {
                 radii: (whole.radii.0 * inside, whole.radii.1 * inside),
                 ..whole
             };
+            if preset == "textArchDownPour" {
+                let end: f64 = angle(0.0);
+                let sweep: f64 = -full((PI - 2.0 * end).rem_euclid(TAU));
+                return one(
+                    Rail::arc(inner, PI - end, sweep),
+                    Rail::arc(whole, PI - end, sweep),
+                );
+            }
             let start: f64 = angle(10_800_000.0);
             let sweep: f64 = if preset == "textCirclePour" {
-                TAU
+                round(start)
             } else {
                 full(over(start).1)
             };
@@ -470,6 +474,9 @@ pub(super) fn warp_outline(
             let y: f64 = h * adjust(40_000.0, 0.0, 50_000.0);
             one(bow(y, y / 2.0), flat(h))
         }
+        // VML's own reach the edge of the shape, whatever they are set to.
+        "vmlInflateTop" => one(bow(h * adjust(31_917.0, 0.0, 50_000.0), 0.0), flat(h)),
+        "vmlInflateBottom" => one(flat(0.0), bow(h * adjust(68_083.0, 50_000.0, 100_000.0), h)),
         "textDeflateTop" => {
             let y: f64 = h * adjust(50_000.0, 0.0, 93_750.0);
             one(bow(0.0, y), flat(h))
@@ -530,7 +537,7 @@ pub(super) fn warp_outline(
 }
 
 /// Whether [`warp_outline`] knows `preset`.
-pub(super) fn is_known_warp(preset: &str) -> bool {
+pub(crate) fn is_known_warp(preset: &str) -> bool {
     warp_outline(preset, &[], (1.0, 1.0)).is_some()
 }
 

@@ -76,7 +76,10 @@ use self::xlsx_hf_pictures::{HfStory, HfVariant};
 
 // Share cell addressing with conditional formatting and literal formats with charts.
 pub(crate) use self::windows_metrics::{GRID_INSET_PT, windows_sheet_line_track_pt};
-pub(crate) use self::xlsx_cells::{CellPos, CellRange, literal_number_format_text, parse_cell_ref};
+pub(crate) use self::xlsx_cells::{
+    CellPos, CellRange, literal_number_format_text, number_format_sections, parse_cell_ref,
+    selected_number_format_section,
+};
 
 /// Parser for XLSX (Office Open XML Excel) spreadsheets.
 /// The margins Excel prints a sheet at when it states none: 0.7" left and
@@ -1755,8 +1758,8 @@ fn anchored_text_box(
         rotation_deg: (geometry.rotation_deg != 0.0).then_some(geometry.rotation_deg),
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     });
     crate::ir::SheetTextBox {
         anchor_row: placed.anchor_row,
@@ -1900,8 +1903,8 @@ fn anchored_line_shape(
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     }

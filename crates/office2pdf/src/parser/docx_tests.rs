@@ -1600,6 +1600,8 @@ mod story_picture_tests;
 mod text_frame_tests;
 #[path = "docx_tracked_paragraph_mark_tests.rs"]
 mod tracked_paragraph_mark_tests;
+#[path = "docx_wordart_tests.rs"]
+mod wordart_tests;
 
 #[test]
 fn issue_189_footer_preserves_inline_image_and_rtl_text() {
@@ -2643,8 +2645,8 @@ fn test_docx_page_borders_back_layer_stays_behind_header_artwork() {
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
-                top_bevel: None,
             }),
             frame: HeaderFooterFrame {
                 x: Some(10.0),

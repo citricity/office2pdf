@@ -21,6 +21,8 @@ struct PptxTableParser<'a> {
     theme: &'a ThemeData,
     /// Click actions of the part the table sits on (issue #2473).
     links: Option<&'a super::links::PartLinks<'a>>,
+    /// What date fields print; `None` for the text they save.
+    date: Option<crate::config::SlideMoment>,
     /// Where the current run's `a:hlinkClick` leads.
     run_href: Option<crate::ir::LinkTarget>,
     color_map: &'a ColorMapData,
@@ -77,6 +79,8 @@ struct PptxTableParser<'a> {
     is_in_run: bool,
     run_style: TextStyle,
     run_text: String,
+    /// The type of the field the run is, and its language.
+    run_field: Option<(String, Option<String>)>,
     run_has_explicit_underline: bool,
     run_marker_style_before_hyperlink: Option<TextStyle>,
     first_run_marker_style_override: Option<TextStyle>,
@@ -114,11 +118,13 @@ impl<'a> PptxTableParser<'a> {
         table_styles: &'a table_styles::TableStyleMap,
         default_text_size_pt: Option<f64>,
         links: Option<&'a super::links::PartLinks<'a>>,
+        date: Option<crate::config::SlideMoment>,
     ) -> Self {
         Self {
             default_text_size_pt,
             theme,
             links,
+            date,
             run_href: None,
             color_map,
             table_styles,
@@ -164,6 +170,7 @@ impl<'a> PptxTableParser<'a> {
             is_in_run: false,
             run_style: TextStyle::default(),
             run_text: String::new(),
+            run_field: None,
             run_has_explicit_underline: false,
             run_marker_style_before_hyperlink: None,
             first_run_marker_style_override: None,
@@ -325,6 +332,9 @@ impl<'a> PptxTableParser<'a> {
             b"rPr" if self.is_in_run => {
                 self.run_property_typefaces.enter_run_properties();
                 self.run_has_explicit_underline = get_attr_str(e, b"u").is_some();
+                if let Some((_, language)) = &mut self.run_field {
+                    *language = get_attr_str(e, b"lang");
+                }
                 extract_rpr_attributes(e, &mut self.run_style);
             }
             b"endParaRPr" if self.is_in_paragraph && !self.is_in_run => {
@@ -365,11 +375,11 @@ impl<'a> PptxTableParser<'a> {
                     self.handle_empty_non_bullet(name, e);
                 }
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_run_properties => {
                 self.run_property_typefaces
                     .apply_typeface(e, &mut self.run_style, self.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_end_paragraph_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_end_paragraph_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_end_run_style,
@@ -444,7 +454,7 @@ impl<'a> PptxTableParser<'a> {
             b"p" if self.is_in_paragraph => {
                 self.finish_paragraph();
             }
-            b"r" if self.is_in_run => {
+            b"r" | b"fld" if self.is_in_run => {
                 self.finish_run();
             }
             b"rPr" if self.is_in_run_properties => {
@@ -688,6 +698,7 @@ impl<'a> PptxTableParser<'a> {
             list_marker: resolved_list_marker,
             level: self.paragraph_level,
             paragraph_mark_font_size_pt: self.paragraph_end_run_style.font_size,
+            lines_start_together: false,
         });
         self.is_in_paragraph = false;
     }
@@ -696,6 +707,16 @@ impl<'a> PptxTableParser<'a> {
 
     fn finish_run(&mut self) {
         if !self.run_text.is_empty() {
+            if let Some(text) =
+                self.run_field
+                    .take()
+                    .zip(self.date)
+                    .and_then(|((field_type, language), date)| {
+                        super::date_fields::field_text(&field_type, language.as_deref(), date)
+                    })
+            {
+                self.run_text = text;
+            }
             if self.runs.is_empty() {
                 self.first_run_marker_style_override =
                     self.run_marker_style_before_hyperlink.clone();
@@ -708,7 +729,7 @@ impl<'a> PptxTableParser<'a> {
             if style.font_size.is_none() {
                 style.font_size = self.default_text_size_pt;
             }
-            push_pptx_run(
+            push_pptx_run_by_script(
                 &mut self.runs,
                 Run {
                     text: std::mem::take(&mut self.run_text),
@@ -717,6 +738,7 @@ impl<'a> PptxTableParser<'a> {
                     footnote: None,
                     inline_box: None,
                 },
+                self.theme,
             );
         }
         self.is_in_run = false;
@@ -799,10 +821,21 @@ impl<'a> PptxTableParser<'a> {
         e: &BytesStart,
     ) -> Result<(), ConvertError> {
         match local_name {
-            b"r" => {
+            b"uFill" | b"uLn" if self.is_in_run_properties => {
+                let color =
+                    super::text::underline_color(reader, local_name, self.theme, self.color_map);
+                if local_name == b"uFill" {
+                    self.run_style.underline_color = color;
+                }
+            }
+            // A field prints like a run.
+            b"r" | b"fld" => {
                 self.is_in_run = true;
                 self.run_style = self.paragraph_default_run_style.clone();
                 self.run_text.clear();
+                self.run_field = get_attr_str(e, b"type")
+                    .filter(|_| local_name == b"fld")
+                    .map(|field_type| (field_type, None));
                 self.run_has_explicit_underline = false;
                 self.run_marker_style_before_hyperlink = None;
                 self.run_href = None;
@@ -811,6 +844,9 @@ impl<'a> PptxTableParser<'a> {
                 self.is_in_run_properties = true;
                 self.run_property_typefaces.enter_run_properties();
                 self.run_has_explicit_underline = get_attr_str(e, b"u").is_some();
+                if let Some((_, language)) = &mut self.run_field {
+                    *language = get_attr_str(e, b"lang");
+                }
                 extract_rpr_attributes(e, &mut self.run_style);
             }
             b"endParaRPr" if !self.is_in_run => {
@@ -874,18 +910,18 @@ impl<'a> PptxTableParser<'a> {
                 extract_rpr_attributes(e, &mut self.paragraph_default_run_style);
                 self.paragraph_end_run_style = self.paragraph_default_run_style.clone();
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_run_properties => {
                 self.run_property_typefaces
                     .apply_typeface(e, &mut self.run_style, self.theme);
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_end_paragraph_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_end_paragraph_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_end_run_style,
                     self.theme,
                 );
             }
-            b"latin" | b"ea" | b"cs" if self.is_in_paragraph_default_run_properties => {
+            b"latin" | b"ea" | b"cs" | b"sym" if self.is_in_paragraph_default_run_properties => {
                 self.run_property_typefaces.apply_typeface(
                     e,
                     &mut self.paragraph_default_run_style,
@@ -1022,9 +1058,16 @@ pub(super) fn parse_pptx_table(
     table_styles: &table_styles::TableStyleMap,
     default_text_size_pt: Option<f64>,
     links: Option<&super::links::PartLinks<'_>>,
+    date: Option<crate::config::SlideMoment>,
 ) -> Result<Table, ConvertError> {
-    let mut state =
-        PptxTableParser::new(theme, color_map, table_styles, default_text_size_pt, links);
+    let mut state = PptxTableParser::new(
+        theme,
+        color_map,
+        table_styles,
+        default_text_size_pt,
+        links,
+        date,
+    );
 
     loop {
         match reader.read_event() {

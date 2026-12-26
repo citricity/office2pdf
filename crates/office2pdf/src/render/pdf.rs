@@ -21,6 +21,7 @@ use typst_layout::{Page, PagedDocument};
 use crate::config::PdfStandard;
 use crate::error::ConvertError;
 
+use super::gdi_heights::Height as GdiHeight;
 use super::typst_gen::ImageAsset;
 
 /// Cached font data (book + font slots). Font discovery is expensive because
@@ -756,6 +757,9 @@ pub fn compile_to_pdf(
 ) -> Result<Vec<u8>, ConvertError> {
     let mut world = MinimalWorld::new(typst_source, images, font_paths);
     super::shadow_raster::draw_blurred_shadows(&mut world.images);
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua).map(|compiled| compiled.pdf)
 }
 
@@ -850,7 +854,7 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
     pdf_ua: bool,
 ) -> Result<CompiledPdf, ConvertError> {
     #[cfg(not(target_arch = "wasm32"))]
-    let world = {
+    let mut world = {
         let mut world = MinimalWorld::new_with_in_memory_fonts(
             typst_source,
             images,
@@ -861,10 +865,13 @@ pub(crate) fn compile_to_pdf_with_fonts_reported(
         world
     };
     #[cfg(target_arch = "wasm32")]
-    let world = {
+    let mut world = {
         let _ = font_paths;
         MinimalWorld::new_embedded_with_fonts(typst_source, images, in_memory_fonts)
     };
+    if pdf_standard.is_some() {
+        super::cmyk_pictures::turn_to_rgb(&mut world.images);
+    }
     compile_to_pdf_inner(&world, pdf_standard, tagged, pdf_ua)
 }
 
@@ -922,16 +929,24 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     super::word_justified_gap_phases::spread_justified_gaps_as_word_does(&mut pages);
     // After the passes that work in the page's own coordinates.
     super::excel_paper_map::map_marked_pages(&mut pages);
+    super::effects::start_document();
     // Before clipping is looked at: warped text is not clipped to its box.
     super::warped_text::warp_marked_text(&mut pages);
     super::typst_gen::fit_text_gradients(&mut pages);
+    super::symbol_text::name_symbols(&mut pages);
+    // From what is painted by now.
+    super::effects::draw_effects(&mut pages);
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {
         super::clipped_text::drop_clipped_glyphs(&mut pages);
     }
-    // Last: it only removes pages, and only those codegen marked.
+    // It only removes pages, and only those codegen marked.
     super::sheet_blank_pages::drop_blank_sheet_pages(&mut pages);
+    // Last: it tells of the pages by their numbers in the PDF.
+    if super::plain_text::is_on() {
+        super::plain_text::show(&mut pages);
+    }
     let info: typst::model::DocumentInfo = typst::model::Document::info(document).clone();
     *document = PagedDocument::new(pages.into_iter().collect(), info);
 }
@@ -2236,6 +2251,15 @@ fn select_face_index(
     .or_else(|| data.book.select(&candidate.to_lowercase(), variant))
 }
 
+/// Any face at all, for measuring text roughly.
+pub(super) fn any_text_face() -> Option<Font> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(font) = active_font_data().fonts.iter().find_map(FontSlot::get) {
+        return Some(font);
+    }
+    (get_embedded_fonts().fonts.iter()).find_map(FontSlot::get)
+}
+
 /// The font set the compiler shapes with: the caller's search paths when a
 /// conversion has set them, else the Office bundle, each ahead of the system.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2612,12 +2636,29 @@ pub(crate) fn font_highlight_edges_em(
     weight: Option<typst::text::FontWeight>,
     italic: bool,
 ) -> Option<(f64, f64)> {
+    let font = variant_face(family, weight, italic)?;
+    let instance = measured_instance(&font);
+    let ttf = instance.ttf();
+    let hhea = ttf.tables().hhea;
+    let upem: f64 = f64::from(ttf.units_per_em()).max(1.0);
+    Some((
+        (f64::from(hhea.ascender) + f64::from(hhea.line_gap)) / upem,
+        -f64::from(hhea.descender) / upem,
+    ))
+}
+
+/// The face that paints `family` at `weight`.
+fn variant_face(
+    family: &str,
+    weight: Option<typst::text::FontWeight>,
+    italic: bool,
+) -> Option<Font> {
     let mut variant: typst::text::FontVariant = chain_variant(family, weight);
     if italic {
         variant.style = typst::text::FontStyle::Italic;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let font: Font = {
+    {
         let data = active_font_data();
         first_face_in_chain(family, variant, |candidate| {
             let index: usize = select_face_index(&data, candidate, variant)?;
@@ -2627,18 +2668,30 @@ pub(crate) fn font_highlight_edges_em(
                 macos_system_font_dirs(),
                 index,
             )
-        })?
-    };
+        })
+    }
     #[cfg(target_arch = "wasm32")]
-    let font: Font = super::font_subst::active_in_memory_font(family, variant)?;
+    super::font_subst::active_in_memory_font(family, variant)
+}
+
+/// Where a face's underline and strikethrough start and how thick they are:
+/// `(below the baseline, thickness, above it, thickness)`, in em.
+pub(crate) fn font_rules_em(
+    family: &str,
+    weight: Option<typst::text::FontWeight>,
+    italic: bool,
+) -> Option<[f64; 4]> {
+    let font = variant_face(family, weight, italic)?;
     let instance = measured_instance(&font);
-    let ttf = instance.ttf();
-    let hhea = ttf.tables().hhea;
-    let upem: f64 = f64::from(ttf.units_per_em()).max(1.0);
-    Some((
-        (f64::from(hhea.ascender) + f64::from(hhea.line_gap)) / upem,
-        -f64::from(hhea.descender) / upem,
-    ))
+    let metrics = instance.metrics();
+    let (under, strike) = (metrics.underline, metrics.strikethrough);
+    let rules = [
+        -under.position.get(),
+        under.thickness.get(),
+        strike.position.get(),
+        strike.thickness.get(),
+    ];
+    rules.iter().all(|value| value.is_finite()).then_some(rules)
 }
 
 /// The cap height of the best face for `family`, in em units.
@@ -3370,6 +3423,52 @@ pub(crate) fn font_chart_band_metrics_em(family: &str) -> Option<(f64, f64, f64)
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn font_chart_band_metrics_em(family: &str) -> Option<(f64, f64, f64)> {
     best_face(family).map(|font| chart_band_face_metrics_em(&font))
+}
+
+/// The heights GDI gives the best face resolved for `family` at each whole
+/// size; empty where it goes by the font's plain ascent and descent.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn font_gdi_heights(family: &str, bold: bool) -> Arc<Vec<GdiHeight>> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Heights = HashMap<(String, bool), Arc<Vec<GdiHeight>>>;
+    static CACHE: OnceLock<Mutex<Heights>> = OnceLock::new();
+
+    let read = || {
+        let data = active_font_data();
+        let weight = bold.then_some(typst::text::FontWeight::BOLD);
+        let variant = chain_variant(family, weight);
+        first_face_in_chain(family, variant, |candidate| {
+            select_face_index(&data, candidate, variant)
+                .and_then(|index| data.fonts.get(index))
+                .and_then(|slot| slot.get())
+        })
+        .map(|font| super::gdi_heights::heights(measured_instance(&font).ttf(), family, bold))
+        .unwrap_or_default()
+    };
+    if super::font_subst::active_font_search_paths().is_some() {
+        return Arc::new(read());
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (family.to_lowercase(), bold);
+    if let Ok(cache) = cache.lock()
+        && let Some(heights) = cache.get(&key)
+    {
+        return heights.clone();
+    }
+    let heights = Arc::new(read());
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, heights.clone());
+    }
+    heights
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn font_gdi_heights(family: &str, bold: bool) -> Arc<Vec<GdiHeight>> {
+    let heights = best_face(family)
+        .map(|font| super::gdi_heights::heights(measured_instance(&font).ttf(), family, bold))
+        .unwrap_or_default();
+    Arc::new(heights)
 }
 
 /// The `(ascent, descent)` pair the best face resolved for `family` measures

@@ -1,3 +1,4 @@
+use super::effects::EffectedElement;
 use super::elements::Block;
 use super::style::StyleSheet;
 
@@ -262,19 +263,50 @@ pub enum FixedElementKind {
     Projected(Box<ProjectedElement>),
     /// WordArt: a text box whose text is fitted to a warp.
     Warped(Box<WarpedText>),
+    /// A shape or picture with a glow, a reflection and the like.
+    Effected(Box<EffectedElement>),
 }
 
-/// A text box and the `a:prstTxWarp` its text is fitted to.
+/// A text box and the warp its text is fitted to: an `a:prstTxWarp`, or the shape
+/// of old-style (VML) WordArt.
 #[derive(Debug, Clone)]
 pub struct WarpedText {
     /// The text box, with neither fill nor turn of its own.
     pub element: FixedElement,
-    /// The `prst` name, such as `textArchUp`.
+    /// The `prst` name, such as `textArchUp`, also for the VML shape like it. VML's
+    /// own are `vmlInflateTop` and `vmlInflateBottom`.
     pub preset: String,
-    /// The `a:avLst` values by name.
+    /// The `a:avLst` values by name, or those a VML `adj` comes to.
     pub adjustments: Vec<(String, f64)>,
+    /// `fromWordArt="1"`, and VML shapes along a curve: text along a curve is as large as the curve holds.
+    pub fills_track: bool,
     /// Clockwise turn of the whole box about its centre.
     pub rotation_deg: f64,
+    /// How a 3-D camera shows the letters, as in [`ProjectedElement::matrix`]
+    /// about their middle.
+    pub camera: Option<[f64; 4]>,
+    /// Set for Word's old-style WordArt, which is fitted by rules of its own.
+    pub word_art: Option<WordArtSetting>,
+}
+
+/// How Word fits and places its old-style WordArt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordArtSetting {
+    pub fit: WordFit,
+    /// Where it is aligned across and down its page. Ink that a turn takes past
+    /// the shape's box is then aligned along with the box.
+    pub horizontal_align: Option<super::elements::FrameAlign>,
+    pub vertical_align: Option<super::elements::FrameAlign>,
+}
+
+/// What of a text Word stretches to the shape of its old-style WordArt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordFit {
+    /// The lines: as wide as the widest one's advances, and from one em less the
+    /// font's descent above the first baseline to its descent below the last.
+    Lines,
+    /// The ink alone (`v:textpath/@trim`).
+    Ink,
 }
 
 /// What a [`ProjectedElement`]'s matrix leaves in place.

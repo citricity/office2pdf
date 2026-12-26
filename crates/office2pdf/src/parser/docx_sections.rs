@@ -4,16 +4,16 @@ use std::io::{Cursor, Read, Seek};
 
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Block, Color, ColumnLayout, FloatingTableFrame, FlowPage, FrameAlign, FrameAnchor, HFInline,
-    HeaderFooter, HeaderFooterFrame, HeaderFooterParagraph, HeaderFooterPicture, HeaderFooterShape,
-    HeaderFooterShapeContent, HorizontalRule, ImageData, Margins, PageNumbering, PageSize,
-    PositionedTab, PositionedTabAlignment, PositionedTabRelativeTo, Run, TabLeader, Table,
-    TextDirection, TextFrame, TextStyle, WrapMode,
+    Block, Color, ColumnLayout, DrawingGroup, DrawingGroupAnchor, FloatingTableFrame, FlowPage,
+    FrameAlign, FrameAnchor, HFInline, HeaderFooter, HeaderFooterFrame, HeaderFooterParagraph,
+    HeaderFooterPicture, HeaderFooterShape, HeaderFooterShapeContent, HorizontalRule, ImageData,
+    Margins, PageNumbering, PageSize, PositionedTab, PositionedTabAlignment,
+    PositionedTabRelativeTo, Run, TabLeader, Table, TextDirection, TextFrame, TextStyle, WrapMode,
 };
 
 use super::contexts::{
-    AnchorAxisPlacement, AnchorPlacement, DocxConversionContext, PictureCropContext, WrapContext,
-    doc_pr_states_hidden, horizontal_rule,
+    AnchorAxisPlacement, AnchorPlacement, ArtHost, DocxConversionContext, PictureCropContext,
+    WordArt, WordArtReader, WrapContext, doc_pr_states_hidden, horizontal_rule,
 };
 use super::media::extract_drawing_image;
 use super::tables::convert_table;
@@ -137,6 +137,7 @@ pub(super) fn build_header_footer_assets<R: Read + Seek>(
         let images = build_part_image_map(archive, &path, warnings);
         let simple_fields = scan_simple_fields(&xml);
         let horizontal_rules = scan_story_horizontal_rules(&xml);
+        let word_art = scan_story_word_art(&xml);
         let Ok(header) = <docx_rs::Header as docx_rs::FromXML>::from_xml(xml.as_bytes()) else {
             continue;
         };
@@ -157,6 +158,7 @@ pub(super) fn build_header_footer_assets<R: Read + Seek>(
                 bidi_paragraphs: &[],
                 simple_fields: &simple_fields,
                 horizontal_rules: &horizontal_rules,
+                word_art: &word_art,
             },
             &anchors,
             styles,
@@ -175,6 +177,7 @@ pub(super) fn build_header_footer_assets<R: Read + Seek>(
         let bidi_paragraphs = scan_bidi_paragraphs(&xml);
         let simple_fields = scan_simple_fields(&xml);
         let horizontal_rules = scan_story_horizontal_rules(&xml);
+        let word_art = scan_story_word_art(&xml);
         let Ok(footer) = <docx_rs::Footer as docx_rs::FromXML>::from_xml(xml.as_bytes()) else {
             continue;
         };
@@ -195,6 +198,7 @@ pub(super) fn build_header_footer_assets<R: Read + Seek>(
                 bidi_paragraphs: &bidi_paragraphs,
                 simple_fields: &simple_fields,
                 horizontal_rules: &horizontal_rules,
+                word_art: &word_art,
             },
             &anchors,
             styles,
@@ -383,15 +387,15 @@ fn build_part_image_map<R: Read + Seek>(
         .filter_map(|(id, path)| {
             let mut bytes: Vec<u8> = Vec::new();
             archive.by_name(&path).ok()?.read_to_end(&mut bytes).ok()?;
-            let image = match image::load_from_memory(&bytes) {
-                Ok(image) => image,
-                Err(_) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
+            let image = match crate::render::load_picture(&bytes) {
+                Some(image) => image,
+                None if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => {
                     return Some((
                         id.clone(),
                         super::image_assets::normalize_png_preview(&bytes, &id, warnings),
                     ));
                 }
-                Err(_) => return None,
+                None => return None,
             };
             let mut png = Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;
@@ -590,6 +594,11 @@ fn resolve_hf_overlay_page_positions(
         let is_table: bool = match element.content {
             HeaderFooterShapeContent::Table(_) => true,
             HeaderFooterShapeContent::Picture(_) => false,
+            // Hung from its paragraph, it stays there.
+            HeaderFooterShapeContent::WordArt(_) if element.anchor_paragraph_index.is_some() => {
+                continue;
+            }
+            HeaderFooterShapeContent::WordArt(_) => false,
             HeaderFooterShapeContent::Shape(_) => continue,
         };
 
@@ -725,6 +734,7 @@ fn convert_docx_header(
             bidi_paragraphs: &[],
             simple_fields,
             horizontal_rules: &[],
+            word_art: &[],
         },
         anchors,
         styles,
@@ -744,6 +754,12 @@ fn convert_docx_header_with_context(
 ) -> Option<HeaderFooter> {
     let shapes = hf_anchored_shapes(anchors);
     let mut shapes: Vec<HeaderFooterShape> = shapes;
+    shapes.extend(
+        paragraph_metadata
+            .word_art
+            .iter()
+            .filter_map(|found| hf_word_art(found, anchors)),
+    );
     let mut anchors = anchors.iter();
     let mut story_children: Vec<StoryChild<'_>> = Vec::new();
     for child in &header.children {
@@ -845,6 +861,7 @@ fn convert_docx_footer(
             bidi_paragraphs,
             simple_fields,
             horizontal_rules: &[],
+            word_art: &[],
         },
         anchors,
         styles,
@@ -860,6 +877,8 @@ struct StoryParagraphMetadata<'a> {
     simple_fields: &'a [Vec<SimpleFieldMarker>],
     /// The horizontal rules each paragraph draws (issue #2251).
     horizontal_rules: &'a [Vec<HorizontalRule>],
+    /// The story's WordArt, each with the paragraph it is anchored to.
+    word_art: &'a [StoryWordArt],
 }
 
 fn convert_docx_footer_with_context(
@@ -873,6 +892,12 @@ fn convert_docx_footer_with_context(
 ) -> Option<HeaderFooter> {
     let shapes = hf_anchored_shapes(anchors);
     let mut shapes: Vec<HeaderFooterShape> = shapes;
+    shapes.extend(
+        paragraph_metadata
+            .word_art
+            .iter()
+            .filter_map(|found| hf_word_art(found, anchors)),
+    );
     let mut anchors = anchors.iter();
     let mut story_children: Vec<StoryChild<'_>> = Vec::new();
     for child in &footer.children {
@@ -1050,6 +1075,275 @@ fn scan_story_horizontal_rules(xml: &str) -> Vec<Vec<HorizontalRule>> {
         }
     }
     paragraphs
+}
+
+/// WordArt in a header or footer story.
+#[derive(Debug, Clone)]
+struct StoryWordArt {
+    /// The story paragraph it is anchored to.
+    paragraph: usize,
+    art: WordArt,
+    /// The DrawingML text box it stands in.
+    text_box: Option<StoryTextBox>,
+}
+
+/// Where in which DrawingML text box of its story WordArt stands.
+#[derive(Debug, Clone, Copy)]
+struct StoryTextBox {
+    /// The number of its `wp:anchor` in the story.
+    anchor: usize,
+    align: Option<FrameAlign>,
+    down: f64,
+}
+
+/// Reads the text of a story, or of a text box inside it.
+#[derive(Debug, Default)]
+struct StoryArtText {
+    word_art: WordArtReader,
+    pict_depth: usize,
+    in_run_properties: bool,
+    is_run_hidden: bool,
+    /// Whether the run round the text box this is the text of is hidden.
+    is_hidden: bool,
+    /// The `style` of the shape whose text this is, if that is VML.
+    vml_style: Option<String>,
+    /// The `style` of the last shape in the text.
+    shape_style: String,
+    align: Option<FrameAlign>,
+    /// How far down the text the next line of WordArt starts.
+    down: f64,
+}
+
+/// The WordArt of a header or footer story, a text watermark above all. Word
+/// keeps a watermark in a content control, whose runs docx-rs does not hand
+/// over.
+///
+/// TODO(text beside WordArt in a header's text box): the WordArt is drawn as
+/// though the box held no lines of text above it.
+fn scan_story_word_art(xml: &str) -> Vec<StoryWordArt> {
+    let mut found: Vec<StoryWordArt> = Vec::new();
+    if !xml.contains("textpath") {
+        return found;
+    }
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut story = StoryArtText::default();
+    // The texts round the one being read.
+    let mut outer: Vec<StoryArtText> = Vec::new();
+    let mut paragraphs: usize = 0;
+    let mut paragraph_depth: usize = 0;
+    let mut table_depth: usize = 0;
+    let mut excluded_depth: usize = 0;
+    let mut anchors: usize = 0;
+    let mut is_in_anchor = false;
+    let excludes = |name: &[u8]| {
+        matches!(
+            name,
+            b"Fallback" | b"del" | b"moveFrom" | b"rPrChange" | b"pPrChange"
+        )
+    };
+    loop {
+        let (element, is_empty) = match reader.read_event() {
+            Ok(quick_xml::events::Event::Start(element)) => (element, false),
+            Ok(quick_xml::events::Event::Empty(element)) => (element, true),
+            Ok(quick_xml::events::Event::End(element)) => {
+                let name = element.local_name();
+                let name: &[u8] = name.as_ref();
+                if name == b"txbxContent"
+                    && let Some(around) = outer.pop()
+                {
+                    story = around;
+                    continue;
+                }
+                if story.pict_depth > 0 {
+                    story.word_art.end(name);
+                    story.pict_depth -= usize::from(name == b"pict");
+                    if story.pict_depth > 0 {
+                        continue;
+                    }
+                    let drawn: Vec<WordArt> = story.word_art.finish_picture();
+                    if story.is_run_hidden || story.is_hidden || excluded_depth > 0 {
+                        continue;
+                    }
+                    for art in drawn {
+                        let (align, down) = (story.align, story.down);
+                        if art.drawing.anchor.is_none() {
+                            story.down += art.drawing.height;
+                        }
+                        let is_in_drawing: bool =
+                            is_in_anchor && !outer.is_empty() && story.vml_style.is_none();
+                        let art: Option<WordArt> = match &story.vml_style {
+                            Some(style) => art.in_vml_text_box(style, align, down),
+                            None => Some(art),
+                        };
+                        found.extend(art.map(|art| StoryWordArt {
+                            paragraph: paragraphs.saturating_sub(1),
+                            art,
+                            text_box: is_in_drawing.then_some(StoryTextBox {
+                                anchor: anchors,
+                                align,
+                                down,
+                            }),
+                        }));
+                    }
+                    continue;
+                }
+                match name {
+                    b"p" => paragraph_depth = paragraph_depth.saturating_sub(1),
+                    b"tbl" => table_depth = table_depth.saturating_sub(1),
+                    b"rPr" => story.in_run_properties = false,
+                    b"r" => story.is_run_hidden = false,
+                    b"anchor" => {
+                        anchors += 1;
+                        is_in_anchor = false;
+                    }
+                    _ => {}
+                }
+                excluded_depth -= usize::from(excludes(name) && excluded_depth > 0);
+                continue;
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => break,
+            _ => continue,
+        };
+        let name = element.local_name();
+        let name: &[u8] = name.as_ref();
+        if name == b"txbxContent" && !is_empty {
+            let inner = StoryArtText {
+                vml_style: (story.pict_depth > 0).then(|| story.shape_style.clone()),
+                is_hidden: story.is_hidden || story.is_run_hidden,
+                ..StoryArtText::default()
+            };
+            outer.push(std::mem::replace(&mut story, inner));
+            continue;
+        }
+        if story.pict_depth > 0 {
+            story.pict_depth += usize::from(name == b"pict" && !is_empty);
+            if matches!(name, b"shape" | b"rect" | b"roundrect" | b"oval") {
+                story.shape_style = attribute_text(&element, b"style").unwrap_or_default();
+            }
+            story.word_art.start(&reader, &element, is_empty);
+            continue;
+        }
+        match name {
+            b"p" => {
+                story.align = None;
+                let is_own: bool = paragraph_depth == 0 && table_depth == 0 && excluded_depth == 0;
+                paragraphs += usize::from(is_own);
+            }
+            b"r" => story.is_run_hidden = false,
+            b"anchor" => is_in_anchor = !is_empty,
+            b"pict" if !is_empty => story.pict_depth = 1,
+            b"rPr" if !is_empty => story.in_run_properties = true,
+            b"vanish" if story.in_run_properties && excluded_depth == 0 => {
+                let value: Option<String> = attribute_text(&element, b"val");
+                story.is_run_hidden = !matches!(value.as_deref(), Some("0" | "false" | "off"));
+            }
+            b"jc" if excluded_depth == 0 => {
+                story.align = match attribute_text(&element, b"val").as_deref() {
+                    Some("center") => Some(FrameAlign::Center),
+                    Some("right" | "end") => Some(FrameAlign::End),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+        if !is_empty {
+            paragraph_depth += usize::from(name == b"p");
+            table_depth += usize::from(name == b"tbl");
+            excluded_depth += usize::from(excludes(name));
+        }
+    }
+    found
+}
+
+/// The page overlay of a story's WordArt, unless the text box it is in is
+/// hidden. Word paints a header under the body whatever the shape's own order
+/// is.
+///
+/// TODO(WordArt on a header's line): it is drawn at its paragraph's start and
+/// makes no room for itself.
+fn hf_word_art(found: &StoryWordArt, anchors: &[HfAnchorBox]) -> Option<HeaderFooterShape> {
+    let paragraph: usize = found.paragraph;
+    let text_box = found
+        .text_box
+        .and_then(|text_box| Some((text_box, anchors.get(text_box.anchor)?)));
+    if let Some((text_box, anchor)) = text_box {
+        if anchor.hidden {
+            return None;
+        }
+        if let Some(shape) = hf_text_box_word_art(found, text_box, anchor) {
+            return Some(shape);
+        }
+    }
+    let mut drawing: DrawingGroup = found.art.drawing.clone();
+    let anchor: DrawingGroupAnchor = drawing.anchor.take().unwrap_or(DrawingGroupAnchor {
+        offset_x: 0.0,
+        offset_y: 0.0,
+        horizontal_anchor: FrameAnchor::Text,
+        vertical_anchor: FrameAnchor::Text,
+        horizontal_align: None,
+        vertical_align: None,
+        wrap_mode: WrapMode::InFront,
+    });
+    let frame = HeaderFooterFrame {
+        x: anchor.horizontal_align.is_none().then_some(anchor.offset_x),
+        y: anchor.vertical_align.is_none().then_some(anchor.offset_y),
+        width: Some(drawing.width),
+        height: Some(drawing.height),
+        horizontal_anchor: anchor.horizontal_anchor,
+        vertical_anchor: anchor.vertical_anchor,
+        horizontal_align: anchor.horizontal_align,
+        vertical_align: anchor.vertical_align,
+        inset_left: 0.0,
+        inset_top: 0.0,
+        bottom_offset: None,
+        wraps_text: true,
+    };
+    Some(hf_drawing(drawing, frame, paragraph))
+}
+
+/// The WordArt of a DrawingML text box, drawn as that box.
+fn hf_text_box_word_art(
+    found: &StoryWordArt,
+    text_box: StoryTextBox,
+    anchor: &HfAnchorBox,
+) -> Option<HeaderFooterShape> {
+    let frame_anchor = |axis: &HfAnchorAxis| match axis.relative_from.as_deref() {
+        Some("page") => Some(FrameAnchor::Page),
+        Some("margin") => Some(FrameAnchor::Margin),
+        Some("column" | "paragraph") => Some(FrameAnchor::Text),
+        _ => None,
+    };
+    let host = ArtHost {
+        size: (anchor.width_pt?, anchor.height_pt?),
+        insets: [
+            anchor.left_inset_pt,
+            anchor.top_inset_pt,
+            anchor.right_inset_pt,
+        ],
+    };
+    let frame = HeaderFooterFrame {
+        horizontal_anchor: frame_anchor(&anchor.horizontal)?,
+        vertical_anchor: frame_anchor(&anchor.vertical)?,
+        ..anchor.to_frame_at(FrameAnchor::Page, false)
+    };
+    let drawing: DrawingGroup = found.art.in_host(host, text_box.align, text_box.down);
+    Some(hf_drawing(drawing, frame, found.paragraph))
+}
+
+fn hf_drawing(
+    drawing: DrawingGroup,
+    frame: HeaderFooterFrame,
+    paragraph: usize,
+) -> HeaderFooterShape {
+    HeaderFooterShape {
+        width: drawing.width,
+        height: drawing.height,
+        anchor_paragraph_index: (frame.vertical_anchor == FrameAnchor::Text).then_some(paragraph),
+        frame,
+        content: HeaderFooterShapeContent::WordArt(Box::new(drawing)),
+        behind_text: true,
+        flows_in_story: false,
+    }
 }
 
 fn convert_hf_table(
@@ -2145,8 +2439,8 @@ fn default_anchor_shape() -> crate::ir::Shape {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     }
 }
 
@@ -2193,7 +2487,11 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
                     crate::parser::drawingml::parse_color_from_start(reader, element, &scheme)
                 };
                 if let (Some(position), Some(color)) = (pending_position, parsed.color) {
-                    stops.push(crate::ir::GradientStop { position, color });
+                    stops.push(crate::ir::GradientStop {
+                        position,
+                        color,
+                        alpha: None,
+                    });
                     pending_position = None;
                 }
             }
@@ -2211,6 +2509,8 @@ pub(in crate::parser) fn parse_docx_shape_gradient(
         stops,
         angle,
         path: None,
+        eased: false,
+        ..crate::ir::GradientFill::default()
     })
 }
 

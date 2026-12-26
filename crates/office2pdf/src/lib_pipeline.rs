@@ -22,6 +22,52 @@ fn dedup_warnings(warnings: &mut Vec<ConvertWarning>) {
     warnings.retain(|warning| seen.insert(warning.to_string()));
 }
 
+/// One warning for each SVG picture that was changed to keep it from ending
+/// the conversion.
+fn svg_warnings(
+    changes: &[render::typst_gen::SvgChange],
+    format: Format,
+) -> impl Iterator<Item = ConvertWarning> {
+    use render::typst_gen::SvgChangeKind;
+    changes.iter().map(move |change| {
+        let format = format_label(format).to_string();
+        let detail = match change.change {
+            SvgChangeKind::LeftOut => {
+                return ConvertWarning::UnsupportedElement {
+                    format,
+                    element: format!(
+                        "SVG image omitted: picture {} cannot be read or takes too much memory",
+                        change.picture
+                    ),
+                };
+            }
+            SvgChangeKind::Twin => "drawn from the bitmap beside it".to_string(),
+            SvgChangeKind::Mended(losses) => {
+                let told = [
+                    (
+                        losses.has_plain_gradient,
+                        "gradient replaced by a plain color",
+                    ),
+                    (
+                        losses.has_cut_element,
+                        "linked or damaged picture inside it omitted",
+                    ),
+                ];
+                let told = told
+                    .iter()
+                    .filter(|(is_so, _)| *is_so)
+                    .map(|(_, text)| *text);
+                told.collect::<Vec<_>>().join("; ")
+            }
+        };
+        ConvertWarning::PartialElement {
+            format,
+            element: format!("SVG image, picture {}", change.picture),
+            detail,
+        }
+    })
+}
+
 /// Build a `ConvertResult`, deduplicating warnings automatically so callers
 /// don't need to remember to call `dedup_warnings` before every return site.
 fn build_convert_result(
@@ -157,7 +203,12 @@ pub(super) fn extend_office_stand_ins(
     has_family: impl Fn(&str) -> bool,
 ) {
     let requested = render::font_subst::requested_family_keys(doc);
-    for stand_in in &crate::bundled_fonts::OFFICE_STAND_INS {
+    let slides: &[_] = if render::font_subst::is_presentation(doc) {
+        &crate::bundled_fonts::SLIDE_STAND_INS
+    } else {
+        &[]
+    };
+    for stand_in in crate::bundled_fonts::OFFICE_STAND_INS.iter().chain(slides) {
         if !requested.contains(stand_in.requested)
             || has_family(stand_in.requested)
             || fonts.iter().any(|font| {
@@ -227,7 +278,39 @@ pub(super) fn convert_with_options(
     convert_bytes(&data, format, options)
 }
 
+/// What a panic in the operation is reported as: neither one of our own nor
+/// one of the libraries' may take the caller's process down.
+pub(super) fn catch_panic<T>(
+    operation: impl FnOnce() -> Result<T, ConvertError>,
+) -> Result<T, ConvertError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).unwrap_or_else(|payload| {
+        Err(ConvertError::Render(format!(
+            "the conversion panicked: {}",
+            extract_panic_message(&payload)
+        )))
+    })
+}
+
 pub(super) fn convert_bytes(
+    data: &[u8],
+    format: Format,
+    options: &ConvertOptions,
+) -> Result<ConvertResult, ConvertError> {
+    catch_panic(|| {
+        let plain = render::plain_text::enter(options.disable_text_effects);
+        let mut result = convert_bytes_inner(data, format, options)?;
+        if let Some(detail) = plain.unseen().detail() {
+            result.warnings.push(ConvertWarning::PartialElement {
+                format: format_label(format).to_string(),
+                element: "text".to_string(),
+                detail,
+            });
+        }
+        Ok(result)
+    })
+}
+
+fn convert_bytes_inner(
     data: &[u8],
     format: Format,
     options: &ConvertOptions,
@@ -365,6 +448,7 @@ pub(super) fn convert_bytes(
         None => render::typst_gen::generate_typst_with_options(&doc, options)?,
     };
     let codegen_duration = codegen_start.elapsed();
+    warnings.extend(svg_warnings(&output.svg_changes, format));
 
     let compile_start: Instant = Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
@@ -804,6 +888,7 @@ fn convert_bytes_streaming_xlsx(
             options,
             font_context.as_ref(),
         )?;
+        warnings.extend(svg_warnings(&output.svg_changes, Format::Xlsx));
         let (pdf, page_count) = render::pdf::compile_to_pdf_with_fonts_counted(
             &output.source,
             &output.images,
@@ -859,6 +944,7 @@ fn convert_bytes_streaming_xlsx(
             font_context.as_ref(),
         )?;
         codegen_duration_total += codegen_start.elapsed();
+        warnings.extend(svg_warnings(&output.svg_changes, Format::Xlsx));
 
         let compile_start: Instant = Instant::now();
         let compiled = render::pdf::compile_to_pdf_with_fonts_reported(
@@ -885,6 +971,7 @@ fn convert_bytes_streaming_xlsx(
         // A chunk of nothing but blank pages is left out, unless every chunk
         // so far was, so the merged PDF keeps a page.
         if compiled.only_blank_sheet_pages {
+            render::plain_text::forget_last_page();
             if blank_chunk.is_none() && all_pdfs.is_empty() {
                 blank_chunk = Some((compiled.pdf, compiled.page_count));
             }
@@ -929,6 +1016,10 @@ fn convert_bytes_streaming_xlsx(
 }
 
 pub(super) fn render_document(doc: &ir::Document) -> Result<Vec<u8>, ConvertError> {
+    catch_panic(|| render_document_inner(doc))
+}
+
+fn render_document_inner(doc: &ir::Document) -> Result<Vec<u8>, ConvertError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let options = ConvertOptions::default();

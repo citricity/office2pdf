@@ -376,6 +376,9 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
 
     TextStyle {
         line_box: None,
+        underline_style: None,
+        underline_color: None,
+        double_strikethrough: None,
         bold: rp.get("bold").and_then(serde_json::Value::as_bool),
         italic: rp.get("italic").and_then(serde_json::Value::as_bool),
         underline: rp
@@ -416,7 +419,10 @@ pub(super) fn extract_run_style_from_json(rp: &serde_json::Value) -> TextStyle {
         color_alpha: None,
         glyph_fill: None,
         glyph_outline: None,
+        effects: None,
         line_language: None,
+        number_marks: None,
+        script_fonts: None,
         highlight: rp
             .get("highlight")
             .and_then(serde_json::Value::as_str)

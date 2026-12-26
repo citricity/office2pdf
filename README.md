@@ -11,8 +11,8 @@ No LibreOffice, no Chromium, no Docker — just a single binary powered by [Typs
 
 ## Features
 
-- **DOCX** — paragraphs, inline formatting (bold/italic/underline/color), tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, ordered/nested lists, syntax-highlighted code, headers/footers, page setup
-- **PPTX** — slides, text boxes, shapes, tables (with theme-based table styles), images, slide masters, speaker notes, gradient backgrounds, shadow/reflection effects, clickable hyperlinks (URLs and slide jumps on text runs and shapes, including those inherited from layouts and masters); hidden slides are omitted by default and can be included explicitly
+- **DOCX** — paragraphs, inline formatting (bold/italic/underline/color), tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, old-style WordArt and watermarks, ordered/nested lists, syntax-highlighted code, headers/footers, page setup
+- **PPTX** — slides, text boxes, equations, shapes, tables (with theme-based table styles), images, slide masters, speaker notes, gradient backgrounds, shadow/reflection effects, clickable hyperlinks (URLs and slide jumps on text runs and shapes, including those inherited from layouts and masters); hidden slides are omitted by default and can be included explicitly
 - **XLSX** — sheets (hidden ones skipped, as Excel does), chartsheets (one page-sized chart each, with its header and footer), cell formatting including accounting currency alignment, merged cells, column widths, row heights, print scaling, Excel tables (built-in style banding, header/foot rules, bold header), conditional formatting (DataBar, IconSet, and formula rules), formula results recalculated as Excel recalculates them on open when another program last saved the workbook
 - **PDF/A** — archival-compliant output via `--pdf-a` (PDF/A-2b) or `--pdf-a=<LEVEL>` for PDF/A-1, -2, -3 and -4 levels (`ConvertOptions::pdf_standard` in the library)
 - **Embedded font extraction** — fonts embedded in PPTX/DOCX are automatically extracted, deobfuscated, and used during conversion
@@ -140,6 +140,7 @@ office2pdf *.docx --outdir pdfs/
 office2pdf slides.pptx --paper a4 --landscape
 office2pdf slides.pptx --include-hidden-slides
 office2pdf slides.pptx --include-hidden-objects --shrink-overflowing-text --straighten-wordart
+office2pdf slides.pptx --slide-date stored
 office2pdf spreadsheet.xlsx --sheets "Sheet1,Summary"
 office2pdf spreadsheet.xlsx --xlsx-ui-script latin
 office2pdf spreadsheet.xlsx --date-order dmy
@@ -330,9 +331,12 @@ Native Rust callers can use the same per-conversion path through
 | `--xlsx-print-time <TEXT>` | Text the XLSX header/footer field `&T` (print time) prints (default: nothing) |
 | `--slides <RANGE>` | PPTX slide range by source ordinal (e.g. `1-5` or `3`); hidden slides are omitted unless opted in |
 | `--include-hidden-slides` | Include PPTX slides marked `show="0"` or `show="false"` (default: omitted) |
-| `--include-hidden-objects` | Print PPTX objects hidden in the Selection Pane (default: omitted, as PowerPoint exports) |
+| `--include-hidden-objects` | Print PPTX objects hidden in the Selection Pane, text boxes and placeholders that nothing gives a position, and the lines a text box set to cut its text has no room for; print the items of a SmartArt diagram that its layout does not show, as a list under or beside it; print the category names and legend entries of PPTX charts whole where PowerPoint cuts or drops them (default: as PowerPoint exports) |
 | `--shrink-overflowing-text` | Shrink PPTX text to fit a box set to shrink it, where the file saves no scale (default: full size, as PowerPoint exports) |
+| `--slide-date <WHEN>` | What PPTX date fields print: `export` (the date and time of the conversion, in UTC), `stored` (the text saved in the file) or a date such as `2026-12-16` or `2026-12-16T18:53:00` (default: `export`, as PowerPoint exports, or the time in `SOURCE_DATE_EPOCH` when that is set) |
 | `--straighten-wordart` | Print bent PPTX WordArt as ordinary straight text (default: bent, as PowerPoint exports) |
+| `--disable-text-effects` | For a PDF whose text is to be searched and redacted: print text without shadows, glows, soft edges, reflections, bevels, depth and bent outlines, which are pictures in the shape of the words (a soft edge of a whole group goes too if it holds text). Text that would be unseen without them prints in the colour of its outline or effect. A warning names the pages where some text still cannot be seen, or not all of it: transparent, covered by something drawn over it, or hard to tell from the colour behind it. Not covered: words inside pictures and the effects of those pictures. Effects of filled shapes stay. In Word files only old-style WordArt and watermarks print effects, and in Excel files no text does, but both get the warnings too. The server takes `?disable_text_effects=true`, but does not return warnings (default: with the effects, as PowerPoint and Word export) |
+| `--true-effect-colors` | Print PPTX glows and soft shadows in the colours the file states (default: with red and blue exchanged, as PowerPoint for Windows writes them to its PDFs) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |
 | `--no-font-index` | Read every installed font on each run (default: a saved font index is kept, see [Font index](#font-index)) |
 
@@ -340,14 +344,20 @@ Native Rust callers can use the same per-conversion path through
 
 | Format | Status | Key Features |
 |--------|--------|-------------|
-| DOCX | Supported | Text, tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, lists, code highlighting, headers/footers, page setup |
-| PPTX | Supported | Slides, text boxes, shapes, tables, images, masters, gradients, effects, hyperlinks |
+| DOCX | Supported | Text, tables (including floating tables), Word body-flow inline text boxes with paragraphs/tables/pictures, images, drawing shapes, old-style WordArt and watermarks, lists, code highlighting, headers/footers, page setup |
+| PPTX | Supported | Slides, text boxes, equations, shapes, tables, images, masters, gradients, effects, hyperlinks |
 | XLSX | Supported | Sheets, formatting, merged cells, column/row sizing, conditional formatting |
 
 An inline DOCX picture that shares its paragraph with text stays on that text's
 line, in run order, with its bottom edge on the baseline; in the IR it rides
 `Run::inline_box`. Pictures with no text beside them remain `Image` or
 `InlineImages` blocks.
+DOCX old-style (VML) WordArt and watermarks are drawn as Word draws them, their
+words being searchable text. Their letter spacing, flips, 3-D depth, and
+pattern and picture fills are not applied, and radial gradients are drawn as
+linear ones. Text runs under WordArt placed on the page or its margins that Word
+would wrap it around, and in a table cell it goes below instead of beside.
+
 DOCX picture crops apply per picture, including body, header and footer images.
 Crops extending beyond the original image are not yet rendered.
 Published library builds can omit DOCX picture rotation.

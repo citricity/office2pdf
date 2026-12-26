@@ -10,12 +10,13 @@ use crate::error::{ConvertError, ConvertWarning};
 const MAX_TABLE_DEPTH: usize = 64;
 use crate::ir::{
     Alignment, Block, BorderLineStyle, BorderSide, Caption, CellBorder, CellVerticalAlign, Color,
-    ColumnLayout, Document, DocumentLanguage, FloatingImage, FloatingImageVerticalAnchor,
-    FloatingTable, FloatingTextBox, HorizontalRule, ImageData, ImageFormat, ImageParagraphIndent,
-    ImageParagraphSpacing, InlineTextBox, Insets, Ligatures, LineCap, LineJoin, LineSpacing,
-    LinkTarget, Page, PageNumbering, PairKerning, Paragraph, ParagraphStyle, Run, StyleSheet,
-    TabAlignment, TabLeader, TabStop, Table, TableCell, TableOfContents, TableRow, TextDirection,
-    TextFrame, TextStyle, VerticalTextAlign, WordCompatibilityMode,
+    ColumnLayout, Document, DocumentLanguage, DrawingGroup, FloatingImage,
+    FloatingImageVerticalAnchor, FloatingTable, FloatingTextBox, FrameAnchor, HorizontalRule,
+    ImageData, ImageFormat, ImageParagraphIndent, ImageParagraphSpacing, InlineTextBox, Insets,
+    Ligatures, LineCap, LineJoin, LineSpacing, LinkTarget, Page, PageNumbering, PairKerning,
+    Paragraph, ParagraphStyle, Run, StyleSheet, TabAlignment, TabLeader, TabStop, Table, TableCell,
+    TableOfContents, TableRow, TextDirection, TextFrame, TextStyle, VerticalTextAlign,
+    WordCompatibilityMode, WrapMode,
 };
 use crate::parser::Parser;
 
@@ -27,12 +28,12 @@ use self::contexts::{
     MathContext, NoteContent, NoteContext, PageFieldScan, ParagraphContextualSpacing,
     ParagraphMarkContext, ParagraphRunScan, ParagraphShadingContext, PictureCropContext, RunScan,
     RunScanContext, SmallCapsContext, TableHeaderContext, TableStyleContext, VmlTextBoxContext,
-    VmlTextBoxInfo, WordWrapContext, WpgDrawingInfo, WrapContext, build_chart_context_from_xml,
-    build_math_context_from_xml, build_note_context_from_xml, build_wrap_context_from_xml,
-    extract_column_layout_from_section_property, is_note_reference_run, read_zip_text,
-    scan_column_layouts, scan_line_numbering, scan_page_borders, scan_page_numbering,
-    scan_section_alignment, scan_style_paragraph_shading, scan_style_word_wrap, seq_identifier,
-    toc_caption_identifier, toc_heading_depth,
+    VmlTextBoxInfo, WordArt, WordWrapContext, WpgDrawingInfo, WrapContext,
+    build_chart_context_from_xml, build_math_context_from_xml, build_note_context_from_xml,
+    build_wrap_context_from_xml, extract_column_layout_from_section_property,
+    is_note_reference_run, read_zip_text, scan_column_layouts, scan_line_numbering,
+    scan_page_borders, scan_page_numbering, scan_section_alignment, scan_style_paragraph_shading,
+    scan_style_word_wrap, seq_identifier, toc_caption_identifier, toc_heading_depth,
 };
 use self::lists::{
     NumberingMap, StyleSuppliedIndents, TaggedElement, build_numbering_map, extract_num_info,
@@ -176,10 +177,13 @@ fn build_image_map(docx: &docx_rs::Docx, warnings: &mut Vec<ConvertWarning>) -> 
     docx.images
         .iter()
         .filter(|(_id, _path, _image, png)| !png.0.is_empty())
-        .map(|(id, _path, _image, png)| {
+        .map(|(id, _path, image, png)| {
+            // The preview of a photograph in printer's colours has them wrong.
+            let own = crate::render::cmyk_as_png(&image.0);
+            let png = own.as_deref().unwrap_or(&png.0);
             (
                 id.clone(),
-                image_assets::normalize_png_preview(&png.0, id, warnings),
+                image_assets::normalize_png_preview(png, id, warnings),
             )
         })
         .collect()
@@ -1821,7 +1825,8 @@ fn process_hyperlink_runs(
     ctx: &DocxConversionContext,
     run_scan: &ParagraphRunScan<'_>,
     runs: &mut Vec<Run>,
-) {
+) -> Vec<Block> {
+    let mut anchored: Vec<Block> = Vec::new();
     let href: Option<String> = resolve_hyperlink_url(hyperlink, hyperlinks);
     for hchild in &hyperlink.children {
         if let docx_rs::ParagraphChild::Run(run) = hchild {
@@ -1843,8 +1848,93 @@ fn process_hyperlink_runs(
                 apply_direct_ligatures(&mut ir_run.style, scanned.ligatures);
                 runs.push(ir_run);
             }
+            let host_style = || {
+                resolve_run_style(
+                    &run.run_property,
+                    hl_small_caps,
+                    resolved_style,
+                    style_map,
+                    &ctx.theme_fonts,
+                )
+            };
+            let word_art = ctx.run_scan.word_art(run, &scanned);
+            place_word_art(run, &word_art, host_style, runs, &mut anchored);
         }
     }
+    anchored
+}
+
+/// Put a run's WordArt on its paragraph's line, or, where it states a place,
+/// among the blocks anchored at the paragraph's start.
+fn place_word_art(
+    run: &docx_rs::Run,
+    word_art: &[WordArt],
+    host_style: impl FnOnce() -> TextStyle,
+    runs: &mut Vec<Run>,
+    anchored: &mut Vec<Block>,
+) {
+    if word_art.is_empty() || run.run_property.vanish.is_some() {
+        return;
+    }
+    let host_style: TextStyle = host_style();
+    for art in word_art {
+        if art.drawing.anchor.is_some() {
+            anchored.push(word_art_block(art.drawing.clone()));
+            continue;
+        }
+        runs.push(Run {
+            text: String::new(),
+            style: host_style.clone(),
+            href: None,
+            footnote: None,
+            inline_box: Some(Box::new(art.inline_box())),
+        });
+    }
+}
+
+/// What VML keeps text away from a drawing at either side, if the shape does
+/// not say (`mso-wrap-distance-left`).
+const VML_WRAP_DISTANCE_PT: f64 = 9.0;
+
+/// Anchored WordArt. Where text keeps clear of it and it hangs from its
+/// paragraph, that is what a text frame does.
+fn word_art_block(mut drawing: DrawingGroup) -> Block {
+    let keeps_text_clear = |mode: WrapMode| {
+        matches!(
+            mode,
+            WrapMode::Square | WrapMode::Tight | WrapMode::TopAndBottom
+        )
+    };
+    let Some(anchor) = drawing.anchor.take_if(|anchor| {
+        anchor.vertical_anchor == FrameAnchor::Text && keeps_text_clear(anchor.wrap_mode)
+    }) else {
+        if let Some(anchor) = &mut drawing.anchor
+            && keeps_text_clear(anchor.wrap_mode)
+        {
+            // TODO(text beside WordArt placed on its page): drawn over it.
+            anchor.wrap_mode = WrapMode::InFront;
+        }
+        return Block::DrawingGroup(Box::new(drawing));
+    };
+    Block::TextFrame(Box::new(TextFrame {
+        x: anchor.offset_x,
+        horizontal_anchor: anchor.horizontal_anchor,
+        horizontal_align: anchor.horizontal_align,
+        vertical_anchor: FrameAnchor::Text,
+        y: anchor.offset_y,
+        width: drawing.width,
+        height: drawing.height,
+        exact_height: true,
+        horizontal_space: if anchor.wrap_mode == WrapMode::TopAndBottom {
+            // No room beside it.
+            f64::from(u16::MAX)
+        } else {
+            VML_WRAP_DISTANCE_PT
+        },
+        vertical_space: 0.0,
+        text_below: false,
+        content: vec![Block::DrawingGroup(Box::new(drawing))],
+    }))
 }
 
 /// Context shared by the output blocks generated from one source `<w:p>`:
@@ -1927,6 +2017,9 @@ fn convert_paragraph_blocks(
     if para.property.page_break_before == Some(true) {
         out.push(Block::PageBreak);
     }
+    // Word anchors WordArt at the paragraph's start, wherever its run stands.
+    let word_art_start: usize = out.len();
+    let mut anchored_word_art: Vec<Block> = Vec::new();
 
     // A dirty `TOC` field is stored as its instruction and nothing else, so
     // the paragraph carrying it has no text of its own to render (issue #576).
@@ -2219,9 +2312,26 @@ fn convert_paragraph_blocks(
                         }
                     }
                 }
+                let host_style = || {
+                    resolve_run_style(
+                        &run.run_property,
+                        is_small_caps,
+                        resolved_style,
+                        style_map,
+                        &ctx.theme_fonts,
+                    )
+                };
+                let word_art = ctx.run_scan.word_art(run, &scanned);
+                place_word_art(
+                    run,
+                    &word_art,
+                    host_style,
+                    &mut runs,
+                    &mut anchored_word_art,
+                );
             }
             ParagraphItem::Hyperlink(hyperlink) => {
-                process_hyperlink_runs(
+                let anchored: Vec<Block> = process_hyperlink_runs(
                     hyperlink,
                     hyperlinks,
                     resolved_style,
@@ -2230,6 +2340,7 @@ fn convert_paragraph_blocks(
                     &run_scan,
                     &mut runs,
                 );
+                anchored_word_art.extend(anchored);
             }
             // `w:pgNum`/`w:numPages` are header and footer fields; the body
             // resolves its page numbers through `w:fldSimple` instead.
@@ -2311,6 +2422,7 @@ fn convert_paragraph_blocks(
     }
 
     normalize_split_paragraph_styles(out, paragraph_block_start);
+    out.splice(word_art_start..word_art_start, anchored_word_art);
 }
 
 /// Give a paragraph whose only content is a horizontal rule that rule, which

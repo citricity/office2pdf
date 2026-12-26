@@ -5,12 +5,13 @@ use quick_xml::Reader;
 use quick_xml::events::BytesStart;
 
 use crate::ir::{
-    Alignment, Block, Color, HorizontalRule, HorizontalRulePaint, HorizontalRuleWidth, Paragraph,
-    ParagraphStyle, Run, TextStyle, WrapMode,
+    Alignment, Block, Color, HorizontalRule, HorizontalRulePaint, HorizontalRuleWidth,
+    InlineTextBox, Paragraph, ParagraphStyle, Run, TextStyle, WrapMode,
 };
 
 use super::super::media::{extract_vml_style_dimension, extract_vml_style_value};
 use super::paragraph_cursor::attribute_value;
+use super::word_art::{WordArt, WordArtReader};
 use super::wrap::extract_vml_wrap_mode_from_element;
 
 /// Word's *Insert > Horizontal Line*, a `v:rect` carrying `o:hr="t"`, or
@@ -87,7 +88,7 @@ pub(in super::super) fn horizontal_rule(
 
 /// A VML colour: `#rrggbb`, `#rgb` or one of the sixteen named colours, with
 /// any palette index Word appends (`#a0a0a0 [3212]`) ignored.
-fn vml_color(value: &str) -> Option<Color> {
+pub(super) fn vml_color(value: &str) -> Option<Color> {
     let color: &str = value.split_whitespace().next()?;
     if let Some(hex) = color.strip_prefix('#') {
         return match hex.len() {
@@ -125,24 +126,40 @@ fn vml_color(value: &str) -> Option<Color> {
 #[derive(Debug, Clone, Default)]
 pub(in super::super) struct VmlTextBoxInfo {
     pub(in super::super) paragraphs: Vec<String>,
+    /// The WordArt in the box, each with the index of its paragraph. It stands
+    /// on that paragraph's line.
+    pub(in super::super) word_art: Vec<(usize, WordArt)>,
     pub(in super::super) wrap_mode: Option<WrapMode>,
 }
 
 impl VmlTextBoxInfo {
     pub(in super::super) fn into_blocks(self) -> Vec<Block> {
+        let run = |text: String, inline_box: Option<Box<InlineTextBox>>| Run {
+            text,
+            style: TextStyle::default(),
+            href: None,
+            footnote: None,
+            inline_box,
+        };
+        let word_art = self.word_art;
         self.paragraphs
             .into_iter()
-            .filter(|text| !text.is_empty())
-            .map(|text| {
-                Block::Paragraph(Paragraph {
-                    style: ParagraphStyle::default(),
-                    runs: vec![Run {
-                        text,
-                        style: TextStyle::default(),
-                        href: None,
-                        footnote: None,
-                        inline_box: None,
-                    }],
+            .enumerate()
+            .filter_map(|(index, text)| {
+                let drawn = word_art
+                    .iter()
+                    .filter(|(paragraph, _)| *paragraph == index)
+                    .map(|(_, art)| run(String::new(), Some(Box::new(art.inline_box()))));
+                let runs: Vec<Run> = (!text.is_empty())
+                    .then(|| run(text, None))
+                    .into_iter()
+                    .chain(drawn)
+                    .collect();
+                (!runs.is_empty()).then(|| {
+                    Block::Paragraph(Paragraph {
+                        style: ParagraphStyle::default(),
+                        runs,
+                    })
                 })
             })
             .collect()
@@ -182,9 +199,27 @@ fn scan_vml_text_boxes(xml: &str) -> Vec<VmlTextBoxInfo> {
     let mut current_picture_wrap: Option<WrapMode> = None;
     let mut current_shape_paragraphs: Vec<String> = Vec::new();
     let mut current_paragraph_text: String = String::new();
+    // WordArt in a picture inside the text of a text box.
+    let mut word_art = WordArtReader::default();
+    let mut current_shape_word_art: Vec<(usize, WordArt)> = Vec::new();
 
     loop {
-        match reader.read_event_into(&mut buffer) {
+        let event = reader.read_event_into(&mut buffer);
+        if pict_depth > 1 {
+            match &event {
+                Ok(quick_xml::events::Event::Start(element)) => {
+                    word_art.start(&reader, element, false);
+                }
+                Ok(quick_xml::events::Event::Empty(element)) => {
+                    word_art.start(&reader, element, true);
+                }
+                Ok(quick_xml::events::Event::End(element)) => {
+                    word_art.end(element.local_name().as_ref());
+                }
+                _ => {}
+            }
+        }
+        match event {
             Ok(quick_xml::events::Event::Start(ref element)) => match element.local_name().as_ref()
             {
                 b"body" => in_body = true,
@@ -198,6 +233,7 @@ fn scan_vml_text_boxes(xml: &str) -> Vec<VmlTextBoxInfo> {
                 b"shape" if pict_depth > 0 => {
                     if shape_depth == 0 {
                         current_shape_paragraphs.clear();
+                        current_shape_word_art.clear();
                     }
                     shape_depth += 1;
                 }
@@ -237,6 +273,7 @@ fn scan_vml_text_boxes(xml: &str) -> Vec<VmlTextBoxInfo> {
                     if shape_depth == 0 {
                         current_picture_shapes.push(VmlTextBoxInfo {
                             paragraphs: std::mem::take(&mut current_shape_paragraphs),
+                            word_art: std::mem::take(&mut current_shape_word_art),
                             wrap_mode: None,
                         });
                         in_text_box_content = false;
@@ -246,6 +283,11 @@ fn scan_vml_text_boxes(xml: &str) -> Vec<VmlTextBoxInfo> {
                 }
                 b"pict" if pict_depth > 0 => {
                     pict_depth -= 1;
+                    if pict_depth == 1 {
+                        let paragraph: usize = current_shape_paragraphs.len();
+                        let drawn = word_art.finish_picture().into_iter();
+                        current_shape_word_art.extend(drawn.map(|art| (paragraph, art)));
+                    }
                     if pict_depth == 0 {
                         for mut text_box in current_picture_shapes.drain(..) {
                             text_box.wrap_mode = current_picture_wrap;

@@ -65,6 +65,8 @@ pub(super) struct DataModel<'a> {
     presentation: HashMap<(&'a str, &'a str), usize>,
     /// Points looked at so far, up to [`MAX_WALKED`].
     walked: Cell<usize>,
+    /// Whether a bound left points out.
+    is_cut: Cell<bool>,
 }
 
 impl<'a> DataModel<'a> {
@@ -141,6 +143,10 @@ impl<'a> DataModel<'a> {
         }
         // Depths come from the walk down, so a cycle in the links is simply
         // never reached.
+        let mut is_cut: bool = list.children_named("pt").nth(MAX_POINTS).is_some()
+            || root
+                .child("cxnLst")
+                .is_some_and(|all| all.children_named("cxn").nth(MAX_POINTS).is_some());
         let mut queue: Vec<usize> = vec![root_index];
         while let Some(current) = queue.pop() {
             let depth = points[current].depth + 1;
@@ -151,6 +157,7 @@ impl<'a> DataModel<'a> {
                 }
             }
             if depth >= MAX_TREE_DEPTH {
+                is_cut |= !points[current].children.is_empty();
                 points[current].children.clear();
             }
         }
@@ -177,11 +184,16 @@ impl<'a> DataModel<'a> {
             root: root_index,
             presentation,
             walked: Cell::new(0),
+            is_cut: Cell::new(is_cut),
         })
     }
 
-    /// Whether the walks were cut short, so that what they found is not all.
-    pub(super) fn is_exhausted(&self) -> bool {
+    /// Whether a bound left points of the diagram out.
+    pub(super) fn is_cut(&self) -> bool {
+        self.is_cut.get() || self.is_exhausted()
+    }
+
+    fn is_exhausted(&self) -> bool {
         self.walked.get() > MAX_WALKED
     }
 
@@ -338,6 +350,7 @@ impl<'a> DataModel<'a> {
                 }
                 if next.len() > MAX_POINTS {
                     next.truncate(MAX_POINTS);
+                    self.is_cut.set(true);
                     break;
                 }
             }

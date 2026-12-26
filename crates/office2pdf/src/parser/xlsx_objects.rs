@@ -360,8 +360,8 @@ pub(super) fn vml_control_marks(
                         rotation_deg: None,
                         opacity: None,
                         stroke_opacity: None,
+                        stroke_gradient: None,
                         shadow: None,
-                        top_bevel: None,
                     }),
                     control_mark: None,
                     diagram: None,
@@ -503,8 +503,8 @@ fn control_mark_shapes(mark: ControlMark) -> Vec<(crate::ir::Shape, f64, f64)> {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
-        top_bevel: None,
     };
     let white = Some(Color::new(255, 255, 255));
     let (left, size) = (CONTROL_MARK_LEFT_PT, CONTROL_MARK_SIZE_PT);

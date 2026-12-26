@@ -2,10 +2,16 @@
 
 use std::fmt::Write;
 
+use super::pptx_text_layout::seat;
 use super::*;
-use crate::ir::{ProjectedElement, ProjectionPivot, WarpedText};
+use crate::ir::{
+    EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
+    WordArtSetting,
+};
+use crate::render::effects::{EFFECTS_MARKER, EFFECTS_TEXT_MARKER, ShapeEffects};
+use crate::render::plain_text;
 use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
-use crate::render::warped_text::warp_marker;
+use crate::render::warped_text::{Fit, WordLines, warp_marker};
 
 /// Typst has no matrix transform, so the map is taken apart into a turn of a
 /// horizontal shear of a stretch: `R(turn) · Shear(shear) · diag(x, y)`.
@@ -54,6 +60,10 @@ pub(super) fn write_projected(
         );
     }
 
+    // Both turns count when it comes to the diagonal.
+    let turn_deg: f64 =
+        off_the_diagonal(factors.turn_deg + projected.rotation_deg) - projected.rotation_deg;
+
     out.push_str("#context {\n");
     match (&element.kind, projected.pivot) {
         (FixedElementKind::TextBox(text_box), ProjectionPivot::Text) => {
@@ -74,7 +84,7 @@ pub(super) fn write_projected(
          skew(ax: {}deg, origin: top + left, reflow: false, \
          scale(x: {}%, y: {}%, origin: top + left, reflow: false, \
          move(dx: -pivot.at(0), dy: -pivot.at(1), box(width: {}pt, height: {}pt)[#place(top + left)[",
-        format_f64(factors.turn_deg),
+        format_f64(turn_deg),
         format_f64(factors.shear_deg),
         format_f64(factors.stretch.0 * 100.0),
         format_f64(factors.stretch.1 * 100.0),
@@ -129,15 +139,29 @@ pub(super) fn write_warped(
     if let FixedElementKind::TextBox(text_box) = &mut element.kind
         && is_known_warp(&warped.preset)
     {
-        // Vertical text is wrapped to the box's height and then warped level.
-        if text_box.text_rotation_deg.take().is_some() {
+        let fit = Fit {
+            wraps: !text_box.no_wrap,
+            fills_track: warped.fills_track,
+        };
+        let word_lines: Option<WordLines> = warped
+            .word_art
+            .map(|setting| word_lines(setting, warped.rotation_deg, &text_box.content));
+        // Stacked letters are warped as they stand. Other vertical text is
+        // wrapped to the box's height and then warped level.
+        let is_stacked: bool = text_box
+            .powerpoint
+            .as_ref()
+            .is_some_and(|body| body.upright == UprightCharacters::All);
+        if !is_stacked && text_box.text_rotation_deg.take().is_some() {
             std::mem::swap(&mut element.width, &mut element.height);
         }
         // Text on a track never wraps: it is set smaller when it is too long.
         text_box.no_wrap |= runs_along_tracks(&warped.preset);
         // Only the text's own shape counts, so an unwrapped line may have all
         // the room it needs.
-        if text_box.no_wrap {
+        if text_box.no_wrap && is_stacked {
+            element.height = UNWRAPPED_WIDTH_PT;
+        } else if text_box.no_wrap {
             element.width = UNWRAPPED_WIDTH_PT;
         }
         text_box.auto_fit = false;
@@ -147,6 +171,9 @@ pub(super) fn write_warped(
             (width, height),
             &line_alignments(&text_box.content),
             &warped.adjustments,
+            fit,
+            warped.camera,
+            word_lines.as_ref(),
         );
         let _ = write!(
             out,
@@ -164,6 +191,91 @@ pub(super) fn write_warped(
         out.push_str("]]\n");
     }
     Ok(())
+}
+
+/// Put a shape and its text in boxes marked for [`super::super::effects`] to
+/// draw their effects around.
+pub(super) fn write_effected(
+    out: &mut String,
+    effected: &EffectedElement,
+    (width, height): (f64, f64),
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let marker = ShapeEffects {
+        effects: effected.effects.clone(),
+        centre: (width / 2.0, height / 2.0),
+        rotation_deg: effected.rotation_deg,
+        text_casts: effected.text_casts,
+    };
+    let open = |out: &mut String| {
+        let _ = write!(
+            out,
+            "#place(top + left, box(width: {0}pt, height: {0}pt, clip: true)[",
+            format_f64(UNWRAPPED_WIDTH_PT),
+        );
+    };
+    open(out);
+    let _ = write!(
+        out,
+        "#place(top + left, metadata(\"{EFFECTS_MARKER}{}\"))",
+        escape_typst_string(&serde_json::to_string(&marker).unwrap_or_default()),
+    );
+    for (elements, is_text) in [(&effected.body, false), (&effected.text, true)] {
+        if elements.is_empty() {
+            continue;
+        }
+        open(out);
+        if is_text {
+            let _ = write!(
+                out,
+                "#place(top + left, metadata(\"{EFFECTS_TEXT_MARKER}\"))"
+            );
+        }
+        for element in elements {
+            // The text of a group is told from its shapes to be left out of
+            // the group's effects.
+            let is_marked: bool =
+                !is_text && plain_text::is_on() && crate::parser::pptx::is_text(&element.kind);
+            if is_marked {
+                open(out);
+                let _ = write!(
+                    out,
+                    "#place(top + left, metadata(\"{EFFECTS_TEXT_MARKER}\"))"
+                );
+            }
+            // Off the slide's own bottom edge nothing is cut short here.
+            generate_fixed_element(out, element, UNWRAPPED_WIDTH_PT, ctx)?;
+            if is_marked {
+                out.push_str("])\n");
+            }
+        }
+        out.push_str("])\n");
+    }
+    out.push_str("])\n");
+    Ok(())
+}
+
+/// The lines of old-style WordArt from Word, of which blank ones are not laid
+/// out but count.
+fn word_lines(setting: WordArtSetting, rotation_deg: f64, content: &[Block]) -> WordLines {
+    let is_written = |block: &Block| {
+        matches!(block, Block::Paragraph(paragraph)
+            if paragraph.runs.iter().any(|run| !run.text.trim().is_empty()))
+    };
+    let is_aligned: bool = setting
+        .horizontal_align
+        .or(setting.vertical_align)
+        .is_some();
+    WordLines {
+        fit: setting.fit,
+        rotation_deg: if is_aligned { rotation_deg } else { 0.0 },
+        aligns: [setting.horizontal_align, setting.vertical_align],
+        count: content.len(),
+        written: (content.iter().enumerate())
+            .filter(|(_, block)| is_written(block))
+            .map(|(index, _)| index)
+            .collect(),
+    }
 }
 
 /// Each written line's alignment, as the share of the free width before it.
@@ -198,10 +310,8 @@ fn write_text_pivot(
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     let padding: &Insets = &text_box.padding;
-    let inner: (f64, f64) = (
-        (width - padding.left - padding.right).max(0.0),
-        (height - padding.top - padding.bottom).max(0.0),
-    );
+    let (left, inner_width) = seat(padding.left, width - padding.left - padding.right);
+    let (top, inner_height) = seat(padding.top, height - padding.top - padding.bottom);
     let first: Option<Alignment> = text_box.content.first().and_then(|block| match block {
         Block::Paragraph(paragraph) => paragraph.style.alignment,
         Block::List(list) => list.items.first()?.content.first()?.style.alignment,
@@ -221,7 +331,7 @@ fn write_text_pivot(
     );
     out.push_str("let text-block = measure(");
     if !text_box.no_wrap {
-        let _ = write!(out, "width: {}pt, ", format_f64(inner.0));
+        let _ = write!(out, "width: {}pt, ", format_f64(inner_width));
     }
     out.push('[');
     write_powerpoint_relative_baseline_scope_open(out);
@@ -242,7 +352,7 @@ fn write_text_pivot(
                 out,
                 block,
                 ctx,
-                Some(inner.0),
+                Some(inner_width),
                 text_box.no_wrap,
                 PowerPointBaselineMode::Top,
             )?,
@@ -254,12 +364,12 @@ fn write_text_pivot(
         out,
         "let pivot = ({}pt + {} * ({}pt - text-block.width) + text-block.width / 2, \
          {}pt + {} * ({}pt - text-block.height) + text-block.height / 2)",
-        format_f64(padding.left),
+        format_f64(left),
         format_f64(along),
-        format_f64(inner.0),
-        format_f64(padding.top),
+        format_f64(inner_width),
+        format_f64(top),
         format_f64(down),
-        format_f64(inner.1),
+        format_f64(inner_height),
     );
     Ok(())
 }

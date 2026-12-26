@@ -113,6 +113,28 @@ pub(super) fn build_test_pptx_with_theme(
     zip.finish().unwrap().into_inner()
 }
 
+/// The deck with a theme for its presentation.
+pub(super) fn with_theme(deck: &[u8], theme: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut from = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = FileOptions::default();
+    for index in 0..from.len() {
+        let mut part = from.by_index(index).unwrap();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if part.name().unwrap() == "ppt/_rels/presentation.xml.rels" {
+            let relationships = String::from_utf8(data).unwrap();
+            data = relationships.replace("</Relationships>", r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#).into_bytes();
+        }
+        to.start_file(part.name().unwrap(), options).unwrap();
+        to.write_all(&data).unwrap();
+    }
+    to.start_file("ppt/theme/theme1.xml", options).unwrap();
+    to.write_all(theme.as_bytes()).unwrap();
+    to.finish().unwrap().into_inner()
+}
+
 pub(super) fn build_test_pptx_with_layout_master(
     slide_cx_emu: i64,
     slide_cy_emu: i64,
@@ -791,7 +813,7 @@ fn theme_xml_with_effect_styles() -> &'static str {
 #[test]
 fn effect_ref_resolves_the_first_theme_effect_style() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let shadow = resolve_effect_ref(1, None, &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(1, None, &theme, &default_color_map())
         .expect("idx 1 resolves to the first effect style");
 
     assert!((shadow.blur_radius - emu_to_pt(40000)).abs() < 1e-9);
@@ -809,7 +831,7 @@ fn effect_ref_resolves_the_first_theme_effect_style() {
 #[test]
 fn effect_ref_resolves_each_index_to_its_own_entry() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let shadow = resolve_effect_ref(2, None, &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(2, None, &theme, &default_color_map())
         .expect("idx 2 resolves to the second effect style");
 
     assert!((shadow.blur_radius - emu_to_pt(76200)).abs() < 1e-9);
@@ -825,23 +847,28 @@ fn effect_ref_resolves_each_index_to_its_own_entry() {
 fn effect_ref_binds_its_color_to_the_placeholder() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
     let reference_color = Color::new(0x44, 0x72, 0xC4);
-    let shadow = resolve_effect_ref(3, Some(reference_color), &theme, &default_color_map())
+    let shadow = theme::resolve_effect_ref(3, Some(reference_color), &theme, &default_color_map())
         .expect("idx 3 resolves to the third effect style");
 
     assert_eq!(shadow.color, reference_color);
 }
 
 /// The theme effect style keeps its `scene3d`/`sp3d` siblings alongside the
-/// already-supported shadow. This is the 5 x 2pt top bevel used by
-/// `customGeo.pptx` page 44 (issue #1298).
+/// shadow: the 5 x 2pt top bevel of `customGeo.pptx` page 44 (issue #1298).
 #[test]
 fn effect_ref_resolves_the_theme_top_bevel() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    let bevel = resolve_effect_ref_top_bevel(3, &theme)
-        .expect("idx 3 resolves its orthographic three-point top bevel");
+    let scene = |index: i64| scene3d::effect_style_scene(index, &theme, &default_color_map());
+    let relief = scene(3)
+        .and_then(|scene| scene.relief())
+        .expect("idx 3 has an orthographic three-point top bevel");
+    let bevel = relief.bevel.expect("a relief of a bevel");
 
     assert!((bevel.width - 5.0).abs() < 1e-9);
     assert!((bevel.height - 2.0).abs() < 1e-9);
+    for without in [0, 1, 4] {
+        assert!(scene(without).is_none());
+    }
 }
 
 /// `idx="0"` means no effect, and an index past the list resolves to nothing
@@ -849,8 +876,8 @@ fn effect_ref_resolves_the_theme_top_bevel() {
 #[test]
 fn effect_ref_index_zero_and_out_of_range_resolve_to_nothing() {
     let theme = parse_theme_xml(theme_xml_with_effect_styles());
-    assert!(resolve_effect_ref(0, None, &theme, &default_color_map()).is_none());
-    assert!(resolve_effect_ref(4, None, &theme, &default_color_map()).is_none());
+    assert!(theme::resolve_effect_ref(0, None, &theme, &default_color_map()).is_none());
+    assert!(theme::resolve_effect_ref(4, None, &theme, &default_color_map()).is_none());
 }
 
 /// A shape whose only effect is the `<p:style>` reference gets the theme's
@@ -883,7 +910,7 @@ fn first_shape_shadow(slide: &str) -> Option<Shadow> {
         })
 }
 
-fn first_shape_top_bevel(slide: &str) -> Option<TopBevel> {
+fn first_shape_relief(slide: &str) -> Option<crate::ir::Relief> {
     let data = build_test_pptx_with_theme_layout_master(
         9144000,
         6858000,
@@ -900,7 +927,7 @@ fn first_shape_top_bevel(slide: &str) -> Option<TopBevel> {
             _ => Vec::new(),
         })
         .find_map(|element| match element.kind {
-            FixedElementKind::Shape(ref shape) => shape.top_bevel.clone(),
+            FixedElementKind::Effected(ref effected) => effected.effects.relief.clone(),
             _ => None,
         })
 }
@@ -925,10 +952,10 @@ fn styled_shape_inherits_the_theme_top_bevel_through_effect_ref() {
         r#"<a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="3"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>"#,
     );
 
-    let bevel = first_shape_top_bevel(&slide).expect("the theme bevel reaches the shape");
+    let relief = first_shape_relief(&slide).expect("the theme bevel reaches the shape");
+    let bevel = relief.bevel.unwrap();
     assert!((bevel.width - 5.0).abs() < 1e-9);
     assert!((bevel.height - 2.0).abs() < 1e-9);
-    assert!((bevel.light_rig_rotation_deg - 20.0).abs() < 1e-9);
 }
 
 /// An `<a:effectLst/>` of the shape's own means "no effect" and must win over
@@ -1296,7 +1323,10 @@ fn a_background_reference_finds_a_theme_picture() {
     let color_map = ColorMapData::default();
     let (fill, colored) =
         parse_background_picture_ref(&reference(1002), &theme, &color_map).unwrap();
-    assert_eq!(parse_background_image_rid(&fill).as_deref(), Some("rId7"));
+    assert_eq!(
+        parse_background_blip_fill(&fill),
+        Some(theme.bg_fill_styles[1].as_str())
+    );
     assert_eq!(colored.colors["phClr"], Color::new(0x10, 0x20, 0x30));
     assert!(parse_background_picture_ref(&reference(1001), &theme, &color_map).is_none());
     assert!(parse_background_picture_ref(&reference(1009), &theme, &color_map).is_none());
@@ -1324,7 +1354,9 @@ fn a_shadow_takes_a_named_colour() {
     );
     reader.read_event().unwrap();
     let shadow =
-        parse_effect_list(&mut reader, &ThemeData::default(), &ColorMapData::default()).unwrap();
+        effects::read_effects(&mut reader, &ThemeData::default(), &ColorMapData::default())
+            .unposed_shadow()
+            .unwrap();
     assert_eq!(shadow.color, Color::new(0, 0, 0));
     assert!((shadow.opacity - 0.4).abs() < 1e-9);
     assert!((shadow.blur_radius - 4.0).abs() < 1e-9);

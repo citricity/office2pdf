@@ -1793,6 +1793,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
     let named = |name: &str| Some(name.to_string());
     chart.series = vec![crate::ir::ChartSeries {
         style_look: None,
+        drawn: None,
         x_values: Vec::new(),
         bubble_sizes: Vec::new(),
         line_hidden: false,
@@ -1802,6 +1803,7 @@ fn test_document_requests_font_families_true_for_a_chart_only_document() {
         smooth: None,
         line_dash: None,
         point_outlines: Vec::new(),
+        point_paints: Vec::new(),
         invert_if_negative: None,
         trendlines: vec![crate::ir::ChartTrendline {
             label: crate::ir::ChartTrendLabel {
@@ -2726,7 +2728,10 @@ fn a_warped_drawing_label_requests_its_font() {
         element: label,
         preset: "textArchUp".to_string(),
         adjustments: Vec::new(),
+        fills_track: false,
         rotation_deg: 0.0,
+        camera: None,
+        word_art: None,
     })));
     let group = Block::DrawingGroup(Box::new(crate::ir::DrawingGroup {
         width: 10.0,

@@ -13,13 +13,32 @@ const EX_PLOT_INSET_PT: f64 = 5.8;
 const EX_PLOT_TOP_TITLED_PT: f64 = 26.5;
 /// Excel's chartEx data label size, in points.
 const EX_LABEL_PT: f64 = 9.0;
+
+/// The size the labels of `chart` print at.
+fn label_pt(chart: &Chart) -> f64 {
+    chart.axis_details.ex_label_pt.unwrap_or(EX_LABEL_PT)
+}
 /// The white rule Excel draws between treemap cells and sunburst segments.
 const EX_SEPARATOR_PT: f64 = 1.5;
+/// The same line on a slide.
+const EX_SLIDE_SEPARATOR_PT: f64 = 0.75;
+
+/// The white line between the pieces of `chart`.
+fn separator_pt(chart: &Chart) -> f64 {
+    if let Some(width) = chart.axis_details.ex_line_pt {
+        width
+    } else if chart.axis_details.on_slide {
+        EX_SLIDE_SEPARATOR_PT
+    } else {
+        EX_SEPARATOR_PT
+    }
+}
 /// A label's inset from its treemap cell's left edge, and its baseline's
 /// height above the cell's bottom (leaves) or below its top (parents).
+/// Both grow with the text.
 const TREEMAP_LABEL_X_PT: f64 = 3.8;
-const TREEMAP_LABEL_BASELINE_PT: f64 = 6.2;
-const TREEMAP_PARENT_BASELINE_PT: f64 = 12.4;
+const TREEMAP_LABEL_BASELINE: (f64, f64) = (3.5, 0.3);
+const TREEMAP_PARENT_BASELINE: (f64, f64) = (5.2, 0.8);
 /// Region-map fills: regions without a value, and the colour scale's ends.
 const MAP_EMPTY_FILL: Color = Color {
     r: 0xd9,
@@ -39,15 +58,38 @@ pub(super) fn ex_color(chart: &Chart, color: &ChartColorRef) -> String {
     match color {
         ChartColorRef::Rgb(color) => rgb(color),
         ChartColorRef::Accent { index, lum_mod } => {
-            let base: Color = chart
-                .theme_accent_colors
-                .get(index % chart.theme_accent_colors.len().max(1))
-                .copied()
-                .unwrap_or_else(|| DEFAULT_ACCENTS[index % DEFAULT_ACCENTS.len()]);
-            rgb(&lum_modulated(base, *lum_mod))
+            let accents: &[Color] = if chart.theme_accent_colors.is_empty() {
+                &DEFAULT_ACCENTS
+            } else {
+                &chart.theme_accent_colors
+            };
+            let base: Color = accents[index % accents.len()];
+            // Past the accents each round of them is darker or paler.
+            let round: usize = index / accents.len();
+            let (scale, paler) = ACCENT_ROUNDS[round % ACCENT_ROUNDS.len()];
+            let varied: Color = if paler {
+                lum_varied(base, scale, 1.0 - scale)
+            } else {
+                lum_modulated(base, scale)
+            };
+            rgb(&lum_modulated(varied, *lum_mod))
         }
     }
 }
+
+/// How Office's colour styles vary the accents from the second round on: the
+/// share of the luminance kept, and whether the rest is made up with white.
+const ACCENT_ROUNDS: [(f64, bool); 9] = [
+    (1.0, false),
+    (0.6, false),
+    (0.8, true),
+    (0.8, false),
+    (0.6, true),
+    (0.5, false),
+    (0.7, true),
+    (0.7, false),
+    (0.5, true),
+];
 
 /// The Office 2013+ default accents, for a chart whose theme supplied none.
 const DEFAULT_ACCENTS: [Color; 6] = [
@@ -85,7 +127,12 @@ const DEFAULT_ACCENTS: [Color; 6] = [
 
 /// `color` with its HSL luminance scaled by `lum_mod`, as `a:lumMod` does.
 fn lum_modulated(color: Color, lum_mod: f64) -> Color {
-    if (lum_mod - 1.0).abs() < f64::EPSILON {
+    lum_varied(color, lum_mod, 0.0)
+}
+
+/// `color` with its HSL luminance scaled by `lum_mod` and raised by `lum_off`.
+fn lum_varied(color: Color, lum_mod: f64, lum_off: f64) -> Color {
+    if (lum_mod - 1.0).abs() < f64::EPSILON && lum_off == 0.0 {
         return color;
     }
     let (r, g, b) = (
@@ -114,7 +161,7 @@ fn lum_modulated(color: Color, lum_mod: f64) -> Color {
         } / 6.0;
         (h, s)
     };
-    let l = (l * lum_mod).clamp(0.0, 1.0);
+    let l = (l * lum_mod + lum_off).clamp(0.0, 1.0);
     let hue = |p: f64, q: f64, mut t: f64| {
         if t < 0.0 {
             t += 1.0;
@@ -249,9 +296,9 @@ pub(super) fn write_axis_marks(
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, box(height: {}pt)[#align(horizon)[#text(size: {}pt, fill: {fill})[{}]]])",
                     format_f64(x(*lx) + dx_pt),
-                    format_f64(y(*ly) - EX_LABEL_PT * 0.6),
-                    format_f64(EX_LABEL_PT * 1.2),
-                    format_f64(EX_LABEL_PT),
+                    format_f64(y(*ly) - label_pt(chart) * 0.6),
+                    format_f64(label_pt(chart) * 1.2),
+                    format_f64(label_pt(chart)),
                     escape_typst(text),
                 );
             }
@@ -270,6 +317,12 @@ pub(super) struct Area {
 
 /// Draw a treemap, sunburst or region map in a chart area of `frame`.
 pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Option<(f64, f64)>) {
+    if let (Some(frame), Some(ChartExPlot::Treemap(nodes) | ChartExPlot::Sunburst(nodes))) =
+        (frame, &chart.ex_plot)
+        && chart.axis_details.windows_worksheet
+    {
+        return write_tree_chart(out, chart, nodes, frame);
+    }
     let (total_w, total_h): (f64, f64) = frame.unwrap_or((360.0, 216.0));
     let title: Option<&str> = chart.title.as_deref();
     // Excel insets the plot evenly, except below a title, where it starts a
@@ -312,6 +365,34 @@ pub(super) fn generate_chart_ex_plot(out: &mut String, chart: &Chart, frame: Opt
         _ => {}
     }
     write_chart_area_end(out, wraps_title);
+}
+
+/// Draw a treemap or a sunburst as Office on Windows lays it out, on a slide
+/// or a worksheet.
+fn write_tree_chart(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], frame: (f64, f64)) {
+    let line: String = format!("{}pt + white", format_f64(separator_pt(chart)));
+    // The legend keeps the order of the sheet.
+    let mut keyed: Vec<&ChartTreeNode> = nodes.iter().collect();
+    keyed.sort_by_key(|node| node.color_index);
+    let entries: Vec<(String, String, String)> = keyed
+        .into_iter()
+        .map(|node| {
+            let color = ChartColorRef::Accent {
+                index: node.color_index,
+                lum_mod: 1.0,
+            };
+            (node.name.clone(), ex_color(chart, &color), line.clone())
+        })
+        .collect();
+    let (x, y, w, h) = chart_excel::ex::write_surround(out, chart, entries, frame);
+    let plot = Area { x, y, w, h };
+    if matches!(chart.ex_plot, Some(ChartExPlot::Treemap(_))) {
+        write_treemap(out, chart, nodes, plot);
+    } else {
+        write_sunburst(out, chart, nodes, plot);
+    }
+    write_chart_user_shapes(out, chart, frame, 0.0);
+    write_chart_area_end(out, false);
 }
 
 /// Draw a legend of the top-level branches at the right of `plot`, when the
@@ -359,9 +440,13 @@ fn reserve_tree_legend(
     }
 }
 
+/// What a row may lose in shape by taking another cell.
+const ROW_SLACK: f64 = 1.005;
+
 /// Squarified treemap layout (Bruls, Huizing and van Wijk): lay `values`,
 /// largest first, into `area` in rows along its shorter side, adding to a
-/// row while that improves its worst aspect ratio.
+/// row while that improves its cells' aspect ratios. Office weighs the ratios
+/// by the cells' sizes, where the paper takes the worst.
 pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     let total: f64 = values.iter().sum();
     let mut out: Vec<Area> = Vec::with_capacity(values.len());
@@ -381,19 +466,24 @@ pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     let mut start = 0;
     while start < areas.len() {
         let side: f64 = free.w.min(free.h);
-        let worst = |row: &[f64]| -> f64 {
+        let shape = |row: &[f64]| -> f64 {
             let sum: f64 = row.iter().sum();
-            let (max, min) = row
-                .iter()
-                .fold((f64::MIN, f64::MAX), |(hi, lo), a| (hi.max(*a), lo.min(*a)));
-            if sum <= 0.0 || min <= 0.0 {
+            if sum <= 0.0 || row.iter().any(|a| *a <= 0.0) {
                 return f64::INFINITY;
             }
-            let side2 = side * side;
-            (side2 * max / (sum * sum)).max(sum * sum / (side2 * min))
+            let across: f64 = sum / side;
+            row.iter()
+                .map(|a| {
+                    let along: f64 = a / across;
+                    a * (along / across).max(across / along)
+                })
+                .sum::<f64>()
+                / sum
         };
         let mut end = start + 1;
-        while end < areas.len() && worst(&areas[start..=end]) <= worst(&areas[start..end]) {
+        while end < areas.len()
+            && shape(&areas[start..=end]) <= shape(&areas[start..end]) * ROW_SLACK
+        {
             end += 1;
         }
         let row = &areas[start..end];
@@ -442,18 +532,23 @@ pub(super) fn squarify(values: &[f64], area: Area) -> Vec<Area> {
     out
 }
 
+/// How high the band of a branch's name is: a part of its own, and one that
+/// grows with the text.
+const BANNER_H: (f64, f64) = (7.6, 1.22);
+
 /// A label's rough printed width at `size_pt`, for deciding whether it fits.
 fn approx_text_w(text: &str, size_pt: f64) -> f64 {
     text.chars().count() as f64 * size_pt * 0.5
 }
 
-fn write_label(out: &mut String, x: f64, baseline: f64, text: &str) {
+fn write_label(out: &mut String, chart: &Chart, (x, baseline): (f64, f64), text: &str) {
+    let size: f64 = label_pt(chart);
     let _ = writeln!(
         out,
         "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt, fill: white, top-edge: \"ascender\", bottom-edge: \"baseline\")[{}])",
         format_f64(x),
-        format_f64(baseline - EX_LABEL_PT * 0.75),
-        format_f64(EX_LABEL_PT),
+        format_f64(baseline - size * 0.75),
+        format_f64(size),
         escape_typst(text),
     );
 }
@@ -461,19 +556,39 @@ fn write_label(out: &mut String, x: f64, baseline: f64, text: &str) {
 fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot: Area) {
     let values: Vec<f64> = nodes.iter().map(|node| node.value).collect();
     let cells: Vec<Area> = squarify(&values, plot);
+    let label_line: f64 = label_pt(chart) * BANNER_H.1 + BANNER_H.0;
     for (node, cell) in nodes.iter().zip(&cells) {
-        write_treemap_node(out, chart, node, *cell);
+        let mut cell: Area = *cell;
+        if node.banner && cell.h > label_line {
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: rgb(166, 166, 166), stroke: {}pt + white))",
+                format_f64(cell.x),
+                format_f64(cell.y),
+                format_f64(cell.w),
+                format_f64(label_line),
+                format_f64(separator_pt(chart)),
+            );
+            cell.y += label_line;
+            cell.h -= label_line;
+        }
+        write_treemap_node(out, chart, node, cell);
     }
     // Excel lays each top-level branch's name over its top-left corner.
     for (node, cell) in nodes.iter().zip(&cells) {
         if !node.children.is_empty()
             && !node.label.is_empty()
-            && approx_text_w(&node.label, EX_LABEL_PT) <= cell.w
+            && approx_text_w(&node.label, label_pt(chart)) <= cell.w
         {
             write_label(
                 out,
-                cell.x + TREEMAP_LABEL_X_PT,
-                cell.y + TREEMAP_PARENT_BASELINE_PT,
+                chart,
+                (
+                    cell.x + TREEMAP_LABEL_X_PT,
+                    cell.y
+                        + TREEMAP_PARENT_BASELINE.0
+                        + TREEMAP_PARENT_BASELINE.1 * label_pt(chart),
+                ),
                 &node.label,
             );
         }
@@ -502,16 +617,21 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
         format_f64(cell.y),
         format_f64(cell.w),
         format_f64(cell.h),
-        format_f64(EX_SEPARATOR_PT),
+        format_f64(separator_pt(chart)),
     );
     if !node.label.is_empty()
-        && approx_text_w(&node.label, EX_LABEL_PT) + TREEMAP_LABEL_X_PT <= cell.w
-        && cell.h >= EX_LABEL_PT * 1.2
+        && approx_text_w(&node.label, label_pt(chart)) + TREEMAP_LABEL_X_PT <= cell.w
+        && cell.h >= label_pt(chart) * 1.2
     {
         write_label(
             out,
-            cell.x + TREEMAP_LABEL_X_PT,
-            cell.y + cell.h - TREEMAP_LABEL_BASELINE_PT,
+            chart,
+            (
+                cell.x + TREEMAP_LABEL_X_PT,
+                cell.y + cell.h
+                    - TREEMAP_LABEL_BASELINE.0
+                    - TREEMAP_LABEL_BASELINE.1 * label_pt(chart),
+            ),
             &node.label,
         );
     }
@@ -556,7 +676,7 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
     for label in labels {
         // Centred on its segment's middle and turned about that point, the
         // label wraps in the ring's width.
-        let box_h: f64 = SUNBURST_LABEL_LINES * EX_LABEL_PT * LINE_H_EM;
+        let box_h: f64 = SUNBURST_LABEL_LINES * label_pt(chart) * LINE_H_EM;
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, fill: white)[{}]]]))",
@@ -565,7 +685,7 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
             format_f64(label.angle_deg),
             format_f64(label.width),
             format_f64(box_h),
-            format_f64(EX_LABEL_PT),
+            format_f64(label_pt(chart)),
             escape_typst(&label.text),
         );
     }
@@ -632,18 +752,24 @@ fn write_sunburst_level(
                 lum_mod: 1.0,
             },
         );
-        write_ring_segment(out, at.centre, (inner, outer), start, sweep, &fill);
+        let ring: Ring = Ring {
+            centre: at.centre,
+            inner,
+            outer,
+            line_pt: separator_pt(chart),
+        };
+        write_ring_segment(out, &ring, start, sweep, &fill);
         let mid_radius: f64 = (inner + outer) / 2.0;
         let mid_angle: f64 = start + sweep / 2.0;
         // Excel prints a label where its lines, wrapped in the ring's width,
         // fit across the segment's arc.
         let width: f64 = (at.ring - 2.0 * SUNBURST_LABEL_PAD_PT).max(1.0);
-        let lines: f64 = (approx_text_w(&node.label, EX_LABEL_PT) / width)
+        let lines: f64 = (approx_text_w(&node.label, label_pt(chart)) / width)
             .ceil()
             .max(1.0);
         if !node.label.is_empty()
             && lines <= SUNBURST_LABEL_LINES
-            && lines * EX_LABEL_PT * LINE_H_EM <= mid_radius * sweep.abs()
+            && lines * label_pt(chart) * LINE_H_EM <= mid_radius * sweep.abs()
         {
             labels.push(RadialLabel {
                 x: at.centre.0 + mid_radius * mid_angle.cos(),
@@ -671,15 +797,22 @@ fn write_sunburst_level(
     }
 }
 
-/// A ring segment between two radii, filled and outlined in white.
-fn write_ring_segment(
-    out: &mut String,
+/// One ring of a sunburst and the weight of its segments' outline.
+struct Ring {
     centre: (f64, f64),
-    (inner, outer): (f64, f64),
-    start: f64,
-    sweep: f64,
-    fill: &str,
-) {
+    inner: f64,
+    outer: f64,
+    line_pt: f64,
+}
+
+/// A ring segment between two radii, filled and outlined in white.
+fn write_ring_segment(out: &mut String, ring: &Ring, start: f64, sweep: f64, fill: &str) {
+    let Ring {
+        centre,
+        inner,
+        outer,
+        line_pt,
+    } = *ring;
     // Polylines at about two degrees a step are indistinguishable from arcs
     // at chart sizes.
     let steps: usize = ((sweep.abs() / 0.035).ceil() as usize).max(1);
@@ -702,7 +835,7 @@ fn write_ring_segment(
         out,
         &points,
         fill,
-        &format!("{}pt + white", format_f64(EX_SEPARATOR_PT)),
+        &format!("{}pt + white", format_f64(line_pt)),
     );
 }
 
@@ -897,5 +1030,70 @@ fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot:
             format_f64(plot.y + plot.h - credit_h + index as f64 * 6.0),
             escape_typst(credit),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row is judged by all its cells, the large ones most.
+    #[test]
+    fn a_treemaps_rows_weigh_their_cells() {
+        let area = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 200.0,
+        };
+        let cells: Vec<Area> = squarify(&[6.0, 6.0, 4.0, 3.0, 2.0, 2.0, 1.0], area);
+        let covered: f64 = cells.iter().map(|cell| cell.w * cell.h).sum();
+        assert!((covered - 60_000.0).abs() < 1e-6);
+        // The first two share a column, each half its height.
+        assert_eq!((cells[0].x, cells[1].x), (0.0, 0.0));
+        assert!((cells[0].h - 100.0).abs() < 1e-9 && (cells[0].w - 150.0).abs() < 1e-9);
+        assert!(squarify(&[0.0, 0.0], area).iter().all(|cell| cell.w == 0.0));
+    }
+
+    /// Past the accents a branch is a darker or a paler one, not the same
+    /// again.
+    #[test]
+    fn branches_past_the_accents_vary_them() {
+        let grey = Color {
+            r: 100,
+            g: 100,
+            b: 100,
+        };
+        assert_eq!(lum_modulated(grey, 0.6).r, 60);
+        let paler: u8 = lum_varied(grey, 0.8, 0.2).r;
+        assert!((130..=132).contains(&paler), "{paler}");
+        assert_eq!(lum_modulated(grey, 1.0), grey);
+    }
+
+    /// A chart whose theme states no accents takes Office's own, and each
+    /// round of them is another shade.
+    #[test]
+    fn branches_without_a_theme_vary_too() {
+        let colors = std::collections::HashMap::new();
+        let scheme = crate::parser::drawingml::SchemeColors {
+            colors: &colors,
+            aliases: &std::collections::HashMap::new(),
+        };
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let chart: Chart = crate::parser::chart::parse_chart_xml(xml, &scheme).expect("a chart");
+        assert!(chart.theme_accent_colors.is_empty());
+        let color = |index: usize| {
+            ex_color(
+                &chart,
+                &ChartColorRef::Accent {
+                    index,
+                    lum_mod: 1.0,
+                },
+            )
+        };
+        let all: std::collections::HashSet<String> =
+            (0..2 * DEFAULT_ACCENTS.len()).map(color).collect();
+        assert_eq!(all.len(), 2 * DEFAULT_ACCENTS.len());
+        assert_eq!(color(0), rgb(&DEFAULT_ACCENTS[0]));
     }
 }

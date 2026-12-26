@@ -120,8 +120,8 @@ fn place_element(
                     rotation_deg: text_box.shape_rotation_deg,
                     opacity: text_box.opacity,
                     stroke_opacity: None,
+                    stroke_gradient: None,
                     shadow: None,
-                    top_bevel: None,
                 };
                 out.shapes.push(shape_anchor(geometry(), shape, part));
             }

@@ -116,6 +116,19 @@ pub struct LineBreakRules {
     pub keeps_marks: Option<bool>,
     /// `hangingPunct`: a closing mark may stand past the end of a line.
     pub hangs_marks: Option<bool>,
+    /// `algn`, where it is one that fills the line.
+    pub justification: Option<Justification>,
+}
+
+/// What PowerPoint widens to fill a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Justification {
+    /// `just`: the spaces, or every gap where East Asian text is on the line.
+    Usual,
+    /// `justLow` and `thaiDist`: the spaces only.
+    Spaces,
+    /// `dist`: every gap between letters, on the last line too.
+    Letters,
 }
 
 impl LineBreakRules {
@@ -123,16 +136,19 @@ impl LineBreakRules {
         self.breaks_words = other.breaks_words.or(self.breaks_words);
         self.keeps_marks = other.keeps_marks.or(self.keeps_marks);
         self.hangs_marks = other.hangs_marks.or(self.hangs_marks);
+        self.justification = other.justification.or(self.justification);
     }
 }
 
-/// The languages with line-breaking rules of their own.
+/// The languages with rules of their own for lines or directions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineLanguage {
     Korean,
     Japanese,
     SimplifiedChinese,
     TraditionalChinese,
+    /// One written from right to left.
+    RightToLeft,
     Other,
 }
 
@@ -148,7 +164,54 @@ impl LineLanguage {
                 Self::TraditionalChinese
             }
             Some("zh") => Self::SimplifiedChinese,
+            Some(
+                "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ji" | "ps" | "sd" | "ug" | "syr" | "dv"
+                | "prs" | "arc" | "nqo",
+            ) => Self::RightToLeft,
+            Some("ku" | "pa") if parts.any(|part| part == "arab") => Self::RightToLeft,
             _ => Self::Other,
+        }
+    }
+}
+
+/// How languages write numbers where that is not 1,234.5: the decimal sign and
+/// the one that groups thousands, as Windows has them. A tag stands for those
+/// that start with it, unless a longer one is listed too.
+const NUMBER_MARKS: &[((char, char), &str)] = &[
+    (
+        (',', '\u{A0}'),
+        "af agq az-cyrl ba bas be bg br co cs cu cv de-at dua dyo en-fi en-se en-za eo es-cr et ewo ff fi fr-ca gsw-fr hu ka kab kea kk ksf ksh ky la lb lt lv nb nmg nn no nr oc os pl prg pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl ru sah se shi sk sma smj smn sms sq ss st sv tg tk ts tt tzm uk uz ve yav zgh",
+    ),
+    (
+        (',', '.'),
+        "ar-mr arn ast az bs ca da de dsb el en-at en-be en-de en-dk en-id en-nl en-si es eu fo fr-be fr-lu fr-ma fur fy gl gn hr hsb ia id is it jgo jv kgp kkj kl ln lo lu mgh mk ms-bn ms-id mua nds nl nnh ps pt quz rn ro rw sc seh sg sl sr su sw-cd tr uz-arab vi wo yrl",
+    ),
+    (
+        ('.', ','),
+        "es-419 es-br es-bz es-cu es-do es-gt es-hn es-mx es-ni es-pa es-pe es-pr es-sv es-us fa-af ks-deva oc-es quz-pe tzm-arab",
+    ),
+    (('.', '\u{A0}'), "dje khq mfe nso ses tn twq xh"),
+    (('.', '\u{2019}'), "de-ch de-li en-ch gsw it-ch rm wal"),
+    (('/', ','), "fa"),
+    ((',', '\u{202F}'), "fr"),
+    (('.', '\u{60C}'), "ks"),
+    ((',', '\u{2019}'), "wae"),
+    (('.', '\u{2E41}'), "ff-adlm"),
+];
+
+/// The decimal sign and the grouping sign of the language of a BCP 47 tag such
+/// as `de-DE`.
+pub fn number_marks(tag: &str) -> (char, char) {
+    let tag = tag.to_ascii_lowercase().replace('_', "-");
+    let mut rest = tag.as_str();
+    loop {
+        let stated = |(_, tags): &&(_, &str)| tags.split(' ').any(|listed| listed == rest);
+        if let Some((marks, _)) = NUMBER_MARKS.iter().find(stated) {
+            return *marks;
+        }
+        match rest.rfind('-') {
+            Some(end) => rest = &rest[..end],
+            None => return ('.', ','),
         }
     }
 }
@@ -472,6 +535,16 @@ impl PairKerning {
         }
     }
 
+    /// The model for letters that are drawn smaller than the run of
+    /// `font_size_pt` they belong to, whose size still decides.
+    pub fn at_part_of(self, font_size_pt: f64) -> Self {
+        if self.applies_at(Some(font_size_pt)) {
+            PairKerning::AtOrAbovePt(0.0)
+        } else {
+            PairKerning::Never
+        }
+    }
+
     /// Whether kerning applies to a run set at `font_size_pt`.
     ///
     /// The comparison is inclusive: Word kerns text *at* the threshold, so a
@@ -517,6 +590,28 @@ impl Ligatures {
     };
 }
 
+/// How a slide's underline is drawn (`a:rPr/@u`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnderlineStyle {
+    pub pattern: UnderlinePattern,
+    /// Half as thick again.
+    pub heavy: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnderlinePattern {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dash,
+    LongDash,
+    DotDash,
+    DotDotDash,
+    Wave,
+    DoubleWave,
+}
+
 /// Character-level formatting.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextStyle {
@@ -532,7 +627,13 @@ pub struct TextStyle {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    /// The kind of underline, stated only by slides.
+    pub underline_style: Option<UnderlineStyle>,
+    /// The underline's own colour, stated only by slides.
+    pub underline_color: Option<Color>,
     pub strikethrough: Option<bool>,
+    /// Two lines instead of one, stated only by slides.
+    pub double_strikethrough: Option<bool>,
     pub color: Option<Color>,
     /// Opacity `color` is composited at, 0.0 (invisible) to 1.0 (opaque).
     ///
@@ -548,8 +649,15 @@ pub struct TextStyle {
     pub glyph_fill: Option<Box<GlyphFill>>,
     /// The line drawn along the glyphs' edges (`a:rPr/a:ln`).
     pub glyph_outline: Option<GlyphOutline>,
+    /// The shadow, glow and so on of the glyphs (`a:rPr/a:effectLst`).
+    pub effects: Option<Box<super::Effects>>,
     /// The language whose marks a slide's text keeps from its lines' edges.
     pub line_language: Option<LineLanguage>,
+    /// The decimal and the grouping sign of the language, for decimal tabs.
+    pub number_marks: Option<(char, char)>,
+    /// The fonts a slide's run names for other scripts, until the parser has
+    /// split the run by script.
+    pub script_fonts: Option<Box<ScriptFonts>>,
     /// Text highlight background color.
     pub highlight: Option<Color>,
     /// Superscript or subscript vertical alignment.
@@ -591,6 +699,19 @@ pub struct TextStyle {
     pub ligatures: Option<Ligatures>,
 }
 
+/// What decides the font of a slide's text in other scripts than Latin.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScriptFonts {
+    /// `a:cs`: the font of Hebrew, Arabic, Indic and South East Asian text.
+    pub complex: Option<String>,
+    /// `a:sym`: the font of a symbol font's codes.
+    pub symbol: Option<String>,
+    /// The script a theme lists fonts under, for the run's `lang`.
+    pub language: Option<&'static str>,
+    /// The same for its `altLang`.
+    pub other_language: Option<&'static str>,
+}
+
 /// A fill of glyphs other than one plain colour.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GlyphFill {
@@ -600,12 +721,14 @@ pub enum GlyphFill {
 }
 
 /// A line along the edges of glyphs; no line at all when it has no width.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GlyphOutline {
     /// In points.
     pub width: f64,
     pub color: Color,
     pub alpha: Option<f64>,
+    /// Painted instead of `color`.
+    pub gradient: Option<Box<super::GradientFill>>,
 }
 
 impl TextStyle {
@@ -634,8 +757,17 @@ impl TextStyle {
         if other.underline.is_some() {
             self.underline = other.underline;
         }
+        if other.underline_style.is_some() {
+            self.underline_style = other.underline_style;
+        }
+        if other.underline_color.is_some() {
+            self.underline_color = other.underline_color;
+        }
         if other.strikethrough.is_some() {
             self.strikethrough = other.strikethrough;
+        }
+        if other.double_strikethrough.is_some() {
+            self.double_strikethrough = other.double_strikethrough;
         }
         // The alpha travels with the colour it applies to: a run that states
         // its own opaque fill must not keep the half-opacity of the level it
@@ -646,10 +778,29 @@ impl TextStyle {
             self.glyph_fill = other.glyph_fill.clone();
         }
         if other.glyph_outline.is_some() {
-            self.glyph_outline = other.glyph_outline;
+            self.glyph_outline = other.glyph_outline.clone();
+        }
+        if other.effects.is_some() {
+            self.effects = other.effects.clone();
         }
         if other.line_language.is_some() {
             self.line_language = other.line_language;
+        }
+        if other.number_marks.is_some() {
+            self.number_marks = other.number_marks;
+        }
+        if let Some(other) = &other.script_fonts {
+            let fonts = self.script_fonts.get_or_insert_default();
+            if other.complex.is_some() {
+                fonts.complex.clone_from(&other.complex);
+            }
+            if other.symbol.is_some() {
+                fonts.symbol.clone_from(&other.symbol);
+            }
+            if other.language.is_some() || other.other_language.is_some() {
+                fonts.language = other.language;
+                fonts.other_language = other.other_language;
+            }
         }
         if other.highlight.is_some() {
             self.highlight = other.highlight;
@@ -779,4 +930,19 @@ pub enum ListMarkerSuffix {
     Tab,
     Space,
     Nothing,
+}
+
+/// Whether a character is of a script written from right to left.
+pub(crate) fn is_right_to_left(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0590..=0x065F
+            | 0x066A..=0x06EF
+            | 0x06FA..=0x08FF
+            | 0x200F
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFE
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF
+    )
 }

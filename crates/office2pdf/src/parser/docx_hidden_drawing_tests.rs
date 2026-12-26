@@ -9,6 +9,8 @@ const NAMESPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordproce
     xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
     xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
     xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    xmlns:v="urn:schemas-microsoft-com:vml"
+    xmlns:o="urn:schemas-microsoft-com:office:office"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="wps""#;
 
@@ -127,7 +129,7 @@ fn body_paragraph() -> &'static str {
 
 /// A package whose body, and optionally whose default header, is
 /// `body`/`header`, with relationship `rIdImage1` naming one BMP from either.
-fn build_package(body: &str, header: Option<&str>) -> Vec<u8> {
+pub(super) fn build_package(body: &str, header: Option<&str>) -> Vec<u8> {
     let image: Vec<u8> = super::image_tests::make_test_bmp();
     let header_reference: &str = if header.is_some() {
         r#"<w:headerReference w:type="default" r:id="rIdHeader1"/>"#

@@ -9,18 +9,25 @@
 use super::*;
 use crate::ir::{ChartExClassic, ChartExPlot};
 
+/// How far right of the chart area's middle an extended chart's legend stands.
+const ROW_SHIFT_PT: f64 = 1.8;
 /// Clear space between the outermost part on each side and the chart area.
 const EDGE_PT: f64 = 5.47;
 /// Between a tick label, or an axis title, and what stands further in.
 const CLEARANCE_PT: f64 = 6.55;
 /// What a side without labels adds to [`EDGE_PT`].
 const BARE_PT: f64 = 1.07;
+/// What a plot without axes adds to [`EDGE_PT`].
+const NO_AXES_PT: f64 = 0.33;
 /// Between the title or the legend and the plot's part of the chart.
 const BAND_GAP_PT: f64 = 3.8;
 /// What the title's line leaves of the room between the edge clearances.
 const TITLE_MARGIN_PT: f64 = 8.0;
 /// What a legend's box adds to its row, and to its widest entry.
 const LEGEND_PAD_PT: f64 = 14.0;
+/// The same on a slide, along a row, and the least a row of small text takes.
+const SLIDE_LEGEND_PAD_PT: f64 = 10.3;
+const SLIDE_LEGEND_ROW_PT: f64 = 25.0;
 const LEGEND_SIDE_PAD_PT: f64 = 14.4;
 /// From a side legend's box to its keys.
 const LEGEND_KEY_LEAD_PT: f64 = 8.95;
@@ -90,6 +97,9 @@ enum Setting {
     Rows(usize),
     /// Turned, by these degrees, to read upwards.
     Turned(f64),
+    /// Upright, on lines this far apart: whole names that none of the others
+    /// holds, given one after another with line breaks between.
+    Whole(f64),
 }
 
 /// `room` is what stands left of the plot for the first one to lean into.
@@ -136,30 +146,87 @@ fn turned_height(texts: &mut [String], face: &Face, deg: f64, frame_h: f64) -> f
     face.widest(texts) * turn.sin() + across
 }
 
+/// The widest of some lines.
+fn widest_line(lines: &[String], face: &Face) -> String {
+    let widest = lines
+        .iter()
+        .max_by(|a, b| face.width(a).total_cmp(&face.width(b)));
+    widest.cloned().unwrap_or_default()
+}
+
+/// How whole names stand under slots `slot` wide: as PowerPoint sets them
+/// where it cuts none, or else upright on several lines.
+fn set_whole(
+    texts: &[String],
+    face: &Face,
+    (setting, names): (Setting, Vec<String>),
+    slot: f64,
+    frame_h: f64,
+) -> (Setting, Vec<String>) {
+    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h).max(4.0 * face.size);
+    let fits: bool = match setting {
+        Setting::Turned(deg) => {
+            let turn: f64 = deg.to_radians();
+            slot >= SHOWN_SLOT_EM * face.size
+                && face.widest(texts) * turn.sin() + (face.ascent + face.descent) * turn.cos()
+                    <= longest
+        }
+        _ => names == texts,
+    };
+    if fits {
+        return (setting, names);
+    }
+    let names: Vec<String> = texts
+        .iter()
+        .map(|text| flowed_lines(text, longest, face).join("\n"))
+        .collect();
+    let most: usize = names
+        .iter()
+        .map(|name| name.lines().count())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    (Setting::Whole(face.line.min(slot / most as f64)), names)
+}
+
 /// The legend: its entries' names and paints.
 struct ExLegend<'a> {
     entries: Vec<(String, String, String)>,
+    /// The lines of each name where names print whole; its entry holds the
+    /// widest of them then.
+    whole: Vec<Vec<String>>,
     face: Face<'a>,
+    /// What the band of its row takes beyond the line, gap aside.
+    row_pad: f64,
 }
 
 impl<'a> ExLegend<'a> {
     /// Names are cut to what a chart `frame_w` wide has room for: its whole
     /// width in a row, and the share a legend may take beside its plot.
     fn new(chart: &'a Chart, frame_w: f64) -> Option<Self> {
-        if !chart.has_legend {
-            return None;
-        }
-        let mut entries: Vec<(String, String, String)> = axis_legend_items(chart)
+        let entries: Vec<(String, String, String)> = axis_legend_items(chart)
             .into_iter()
             .map(|item| {
                 let series: &crate::ir::ChartSeries = &chart.series[item.series];
                 (
                     item.name,
-                    fill_paint(series, &item.color),
+                    fill_paint(series, &item.color, None),
                     bar_outline_stroke(series),
                 )
             })
             .collect();
+        Self::of(chart, frame_w, entries)
+    }
+
+    /// The same for these entries, each a name, a fill and an outline.
+    fn of(
+        chart: &'a Chart,
+        frame_w: f64,
+        mut entries: Vec<(String, String, String)>,
+    ) -> Option<Self> {
+        if !chart.has_legend {
+            return None;
+        }
         let face = Face::new(
             part_face(chart, &chart.axis_details.typefaces.legend),
             chart_legend_text_is_bold(chart),
@@ -171,10 +238,27 @@ impl<'a> ExLegend<'a> {
             SIDE_LEGEND_SHARE * frame_w
         };
         let longest: f64 = room - LEGEND_KEY_PT - LEGEND_KEY_GAP_PT;
+        let mut whole: Vec<Vec<String>> = Vec::new();
         for (name, _, _) in &mut entries {
-            shorten(name, &face, longest.max(0.0));
+            if chart.axis_details.whole_names {
+                let lines: Vec<String> = flowed_lines(name, longest.max(2.0 * face.size), &face);
+                *name = widest_line(&lines, &face);
+                whole.push(lines);
+            } else {
+                shorten(name, &face, longest.max(0.0));
+            }
         }
-        (!entries.is_empty()).then_some(ExLegend { entries, face })
+        let row_pad: f64 = if chart.axis_details.on_slide {
+            SLIDE_LEGEND_PAD_PT.max(SLIDE_LEGEND_ROW_PT - face.line)
+        } else {
+            LEGEND_PAD_PT
+        };
+        (!entries.is_empty()).then_some(ExLegend {
+            entries,
+            whole,
+            face,
+            row_pad,
+        })
     }
 
     fn entry_width(&self, name: &str) -> f64 {
@@ -191,7 +275,8 @@ impl<'a> ExLegend<'a> {
     /// What the legend takes off the plot's `(left, top, right, bottom)`.
     fn bands(&self, position: LegendPosition) -> (f64, f64, f64, f64) {
         let side: f64 = self.widest() + LEGEND_SIDE_PAD_PT + BAND_GAP_PT;
-        let row: f64 = self.face.line + LEGEND_PAD_PT + BAND_GAP_PT;
+        let more: usize = self.whole.iter().map(Vec::len).max().unwrap_or(1).max(1) - 1;
+        let row: f64 = (1 + more) as f64 * self.face.line + self.row_pad + BAND_GAP_PT;
         match position {
             LegendPosition::Left => (side, 0.0, 0.0, 0.0),
             LegendPosition::Right | LegendPosition::TopRight => (0.0, 0.0, side, 0.0),
@@ -206,32 +291,43 @@ impl<'a> ExLegend<'a> {
             chart,
             &chart.axis_details.typefaces.legend,
         );
-        let half_row: f64 = (self.face.line + LEGEND_PAD_PT) / 2.0;
-        let mut entry = |x: f64, middle: f64, (name, fill, stroke): &(String, String, String)| {
+        let half_row: f64 = (self.face.line + self.row_pad) / 2.0;
+        let mut entry = |index: usize, x: f64, middle: f64, line_h: f64| {
+            let (name, fill, stroke) = &self.entries[index];
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {LEGEND_KEY_PT}pt, height: {LEGEND_KEY_PT}pt, fill: {fill}, stroke: {stroke}))",
                 format_f64(x),
                 format_f64(middle - LEGEND_KEY_PT / 2.0),
             );
-            write_text(
-                out,
-                (
-                    x + LEGEND_KEY_PT + LEGEND_KEY_GAP_PT,
-                    middle + self.face.seat(),
-                ),
-                Anchor::Left,
-                self.face.width(name),
-                self.face.size,
-                &attrs,
-                &escape_typst(name),
-            );
+            let lines: &[String] = match self.whole.get(index) {
+                Some(lines) => lines,
+                None => std::slice::from_ref(name),
+            };
+            for (number, line) in lines.iter().enumerate() {
+                write_text(
+                    out,
+                    (
+                        x + LEGEND_KEY_PT + LEGEND_KEY_GAP_PT,
+                        middle + self.face.seat() + number as f64 * line_h,
+                    ),
+                    Anchor::Left,
+                    self.face.width(line),
+                    self.face.size,
+                    &attrs,
+                    &escape_typst(line),
+                );
+            }
         };
+        let most_lines: usize = self.whole.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        // The lines below the first, which stand at most over half the chart.
+        let line_h: f64 = self.face.line.min(h / 2.0 / most_lines as f64);
+        let below: f64 = (most_lines - 1) as f64 * line_h;
         if chart.legend_position.is_horizontal() {
             let middle: f64 = if chart.legend_position == LegendPosition::Top {
                 EDGE_PT + title_band + half_row
             } else {
-                h - EDGE_PT - half_row
+                h - EDGE_PT - half_row - below
             };
             let taken: f64 = self
                 .entries
@@ -239,10 +335,17 @@ impl<'a> ExLegend<'a> {
                 .map(|(name, _, _)| self.entry_width(name))
                 .sum::<f64>()
                 + (self.entries.len() - 1) as f64 * LEGEND_ENTRY_GAP_PT;
-            let mut x: f64 = w / 2.0 + LEGEND_ROW_SHIFT_PT - taken / 2.0;
-            for item in &self.entries {
-                entry(x, middle, item);
-                x += self.entry_width(&item.0) + LEGEND_ENTRY_GAP_PT;
+            let mut x: f64 = w / 2.0 + ROW_SHIFT_PT - taken / 2.0;
+            for (index, (name, _, _)) in self.entries.iter().enumerate() {
+                let width: f64 = self.entry_width(name);
+                // Entries of a row wider than the chart stand over one another.
+                let x_kept: f64 = if self.whole.is_empty() {
+                    x
+                } else {
+                    x.min(w - EDGE_PT - width).max(EDGE_PT)
+                };
+                entry(index, x_kept, middle, line_h);
+                x += width + LEGEND_ENTRY_GAP_PT;
             }
             return;
         }
@@ -252,9 +355,19 @@ impl<'a> ExLegend<'a> {
         } else {
             w - EDGE_PT - LEGEND_SIDE_PAD_PT - self.widest() + LEGEND_KEY_LEAD_PT
         };
-        let first: f64 = (title_band + h) / 2.0 - (self.entries.len() - 1) as f64 * pitch / 2.0;
-        for (index, item) in self.entries.iter().enumerate() {
-            entry(x, first + index as f64 * pitch, item);
+        // Whole names share the chart's height, however many there are.
+        let (pitch, line_h): (f64, f64) = if self.whole.is_empty() {
+            (pitch, line_h)
+        } else {
+            let pitch: f64 = pitch + (most_lines - 1) as f64 * self.face.line;
+            let pitch: f64 =
+                pitch.min((h - title_band).max(pitch / 2.0) / self.entries.len() as f64);
+            (pitch, self.face.line.min(pitch / most_lines as f64))
+        };
+        let first: f64 = (title_band + h) / 2.0
+            - ((self.entries.len() - 1) as f64 * pitch + (most_lines - 1) as f64 * line_h) / 2.0;
+        for index in 0..self.entries.len() {
+            entry(index, x, first + index as f64 * pitch, line_h);
         }
     }
 }
@@ -278,6 +391,45 @@ fn spanned_chart(chart: &Chart, plan: &ChartExClassic) -> Chart {
         series.values = values;
     }
     spanned
+}
+
+/// Draw the chart area, the title and a legend of `entries` (each a name, a
+/// fill and an outline), and return what they leave for a plot without axes.
+pub(in crate::render::typst_gen) fn write_surround(
+    out: &mut String,
+    chart: &Chart,
+    entries: Vec<(String, String, String)>,
+    frame: (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let (frame_w, frame_h): (f64, f64) = frame;
+    let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
+    let title_band: f64 = title_band(&title);
+    let legend: Option<ExLegend> = ExLegend::of(chart, frame_w, entries);
+    let (left, top, right, bottom): (f64, f64, f64, f64) =
+        legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
+            legend.bands(chart.legend_position)
+        });
+    write_chart_area(out, chart, frame);
+    title.write_from(out, chart, frame, EDGE_PT);
+    if let Some(legend) = &legend {
+        legend.write(out, chart, frame, title_band);
+    }
+    let edge: f64 = EDGE_PT + NO_AXES_PT;
+    (
+        edge + left,
+        edge + title_band + top,
+        (frame_w - left - right - 2.0 * edge).max(MIN_PLOT_PT),
+        (frame_h - title_band - top - bottom - 2.0 * edge).max(MIN_PLOT_PT),
+    )
+}
+
+/// What the title takes off the top of the chart.
+fn title_band(title: &ChartTitle) -> f64 {
+    if title.lines.is_empty() {
+        0.0
+    } else {
+        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
+    }
 }
 
 /// Draw `chart` over a frame `(width, height)`.
@@ -305,11 +457,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     let category_labels: bool = !chart.category_axis_deleted;
 
     let title = ChartTitle::wrapped_at(chart, frame_w - 2.0 * EDGE_PT - TITLE_MARGIN_PT);
-    let title_band: f64 = if title.lines.is_empty() {
-        0.0
-    } else {
-        title.lines.len() as f64 * title.face.line + BAND_GAP_PT
-    };
+    let title_band: f64 = title_band(&title);
     let legend: Option<ExLegend> = ExLegend::new(chart, frame_w);
     let (legend_l, legend_t, legend_r, legend_b): (f64, f64, f64, f64) =
         legend.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |legend| {
@@ -410,6 +558,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
         .iter()
         .map(|text| {
             let room: f64 = frame_w / 3.0 - BAND_GAP_PT;
+            if details.whole_names {
+                return flowed_lines(text, room, &category_face).join("\n");
+            }
             cut_at_words(text, room, &category_face).unwrap_or_else(|| {
                 let mut text: String = text.clone();
                 shorten(&mut text, &category_face, room);
@@ -449,10 +600,19 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
             slot_of(left, right),
             left - EDGE_PT - legend_l,
         );
+        if details.whole_names {
+            let slot: f64 = slot_of(left, right);
+            (setting, names) = set_whole(&texts, &category_face, (setting, names), slot, frame_h);
+        }
         foot = CLEARANCE_PT
             + match setting {
                 Setting::Rows(rows) => rows as f64 * category_face.line,
                 Setting::Turned(deg) => turned_height(&mut names, &category_face, deg, frame_h),
+                Setting::Whole(_) => names
+                    .iter()
+                    .flat_map(|name| name.lines())
+                    .map(|line| category_face.width(line))
+                    .fold(0.0, f64::max),
             };
         // The outermost labels stay clear of the chart area's edges.
         let half_slot: f64 = slot_of(left, right) / 2.0;
@@ -464,6 +624,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
                 let line: f64 = category_face.line / 2.0 * turn.sin();
                 (reach(names.first()) * turn.cos() + line, line)
             }
+            Setting::Whole(_) => (0.0, 0.0),
         };
         left = left.max(EDGE_PT + legend_l + over_l - half_slot);
         right = right.min(frame_w - EDGE_PT - legend_r - over_r + half_slot);
@@ -541,21 +702,36 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
     }
     let attrs: String = chart_category_text_attrs(chart);
     if funnel && category_labels {
-        let step: usize = (category_face.line / canvas.band()).ceil().max(1.0) as usize;
+        let step: usize = if details.whole_names {
+            1
+        } else {
+            (category_face.line / canvas.band()).ceil().max(1.0) as usize
+        };
         // The bars run upwards, so the first category is the last one here.
         for (from_top, name) in side_names.iter().rev().enumerate().step_by(step) {
-            write_text(
-                out,
-                (
-                    plot.x - CLEARANCE_PT - cut_shift(name, &category_face),
-                    plot.y + (from_top as f64 + 0.5) * canvas.band() + category_face.seat(),
-                ),
-                Anchor::Right,
-                category_face.width(name),
-                category_face.size,
-                &attrs,
-                &escape_category_axis_label(name),
-            );
+            // Whole names take as many lines as they need, over one another
+            // where a bar is lower than that.
+            let lines: Vec<&str> = name.lines().collect();
+            let pitch: f64 = category_face
+                .line
+                .min(canvas.band() / lines.len().max(1) as f64);
+            let above: f64 = lines.len().saturating_sub(1) as f64 * pitch / 2.0;
+            for (number, line) in lines.iter().enumerate() {
+                write_text(
+                    out,
+                    (
+                        plot.x - CLEARANCE_PT - cut_shift(line, &category_face),
+                        plot.y + (from_top as f64 + 0.5) * canvas.band() + category_face.seat()
+                            - above
+                            + number as f64 * pitch,
+                    ),
+                    Anchor::Right,
+                    category_face.width(line),
+                    category_face.size,
+                    &attrs,
+                    &escape_category_axis_label(line),
+                );
+            }
         }
     }
     write_names(out, &canvas, &category_face, &setting, &names, &attrs);
@@ -619,7 +795,7 @@ fn write_names(
 ) {
     let foot: f64 = canvas.plot.bottom() + CLEARANCE_PT;
     let step: usize = match setting {
-        Setting::Rows(_) => 1,
+        Setting::Rows(_) | Setting::Whole(_) => 1,
         Setting::Turned(_) => (SHOWN_SLOT_EM * face.size / canvas.band()).ceil().max(1.0) as usize,
     };
     for (index, name) in names.iter().enumerate().step_by(step) {
@@ -640,6 +816,20 @@ fn write_names(
                     attrs,
                     &escape_category_axis_label(name),
                 );
+            }
+            Setting::Whole(pitch) => {
+                let middle: f64 = name.lines().count().saturating_sub(1) as f64 / 2.0;
+                for (number, line) in name.lines().enumerate() {
+                    write_turned_text(
+                        out,
+                        (x + face.seat() + (number as f64 - middle) * pitch, foot),
+                        -90.0,
+                        Anchor::Right,
+                        (face.width(line), face.size),
+                        attrs,
+                        &escape_category_axis_label(line),
+                    );
+                }
             }
             Setting::Turned(deg) => {
                 let turn: f64 = deg.to_radians();
@@ -662,63 +852,137 @@ fn write_names(
 
 /// The lines from each waterfall column to the next, at the running total.
 fn write_connectors(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
-    let columns: Vec<(Plot, f64)> = plan
+    let columns: Vec<(Plot, f64, f64)> = plan
         .running
         .iter()
         .enumerate()
         .filter_map(|(index, span)| {
-            let (_, end): (f64, f64) = (*span)?;
+            let (start, end): (f64, f64) = (*span)?;
+            let (from, to): (f64, f64) = if index_is_total(plan, index) {
+                (end, end)
+            } else {
+                (start, end)
+            };
             let (_, rect) = canvas
                 .bar_rects(ChartValueAxisRole::Primary, index)
                 .into_iter()
                 .next()?;
-            Some((rect, end))
+            Some((rect, from, to))
         })
         .collect();
     for pair in columns.windows(2) {
-        let [(from, end), (to, _)] = pair else {
+        let [(from, _, end), (to, start, _)] = pair else {
             continue;
         };
-        let y: f64 = canvas.plot.y + (1.0 - canvas.primary.raw_fraction(*end)) * canvas.plot.h;
+        let y =
+            |value: f64| canvas.plot.y + (1.0 - canvas.primary.raw_fraction(value)) * canvas.plot.h;
         if to.x > from.right() {
-            write_rule(out, (from.right(), y), (to.x, y), CONNECTOR);
+            // A total that is not where the columns got to leaves a slope.
+            write_rule(out, (from.right(), y(*end)), (to.x, y(*start)), CONNECTOR);
         }
     }
+}
+
+/// Whether a waterfall's column is a total, which starts at nothing after
+/// columns that got somewhere.
+fn index_is_total(plan: &ChartExClassic, index: usize) -> bool {
+    plan.running
+        .get(index)
+        .copied()
+        .flatten()
+        .is_some_and(|(start, _)| start == 0.0)
+        && plan.running[..index]
+            .iter()
+            .rev()
+            .find_map(|span| *span)
+            .is_some_and(|(_, end)| end != 0.0)
 }
 
 /// How Excel draws a waterfall's connector lines.
 const CONNECTOR: &str = "0.75pt + rgb(217, 217, 217)";
 
-/// The data labels: past the end of a column, inside a funnel's bar where it
-/// is as high as the text.
+/// The data labels: past the end of a column, inside a funnel's bar where the
+/// text fits it both ways.
 fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
     let chart: &Chart = canvas.chart;
+    // The series with its labels in a colour that stands out from the points
+    // behind them, which few colours do for any number of points.
+    let mut recolored: Vec<(usize, Color, crate::ir::ChartSeries)> = Vec::new();
     for index in 0..chart.categories.len() {
         for (s, rect) in canvas.bar_rects(ChartValueAxisRole::Primary, index) {
             let series: &crate::ir::ChartSeries = &chart.series[s];
-            let Some(text) = data_label_text(chart, series, index, 0.0) else {
+            let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) else {
                 continue;
             };
             let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
             let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            if canvas.horizontal {
-                if label.text_h <= rect.h {
-                    label.write(out, middle, middle);
+            let place: (f64, f64) = if canvas.horizontal {
+                if label.text_h > rect.h || label.text_w > rect.w {
+                    continue;
                 }
-                continue;
-            }
-            let falls: bool = match plan.running.get(index).copied().flatten() {
-                Some((start, end)) => end < start,
-                None => series
-                    .value_at_point(index)
-                    .is_some_and(|value| value < 0.0),
-            };
-            let y: f64 = if falls {
-                rect.bottom() + label.text_h / 2.0
+                middle
             } else {
-                rect.y - label.text_h / 2.0
+                let falls: bool = match plan.running.get(index).copied().flatten() {
+                    Some((start, end)) => end < start,
+                    None => series
+                        .value_at_point(index)
+                        .is_some_and(|value| value < 0.0),
+                };
+                let half: f64 = if plan.labels_inside {
+                    -label.text_h / 2.0
+                } else {
+                    label.text_h / 2.0
+                };
+                let y: f64 = if falls {
+                    rect.bottom() + half
+                } else {
+                    rect.y - half
+                };
+                (middle.0, y)
             };
-            label.write(out, (middle.0, y), middle);
+            // A label with its middle on a mark must stand out from it; that of
+            // a lower column lies on the chart's own ground.
+            let on_mark: bool = canvas.horizontal
+                || plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1);
+            let color: Option<Color> = on_mark
+                .then(|| {
+                    let behind: Color = series
+                        .fill_for_point(index)
+                        .or_else(|| chart.theme_accent_colors.first().copied())
+                        .filter(|_| !plan.shaded)
+                        .unwrap_or(Color::new(255, 255, 255));
+                    labels::readable_color(chart, series, behind)
+                })
+                .flatten();
+            let Some(color) = color else {
+                label.write(out, place, middle);
+                continue;
+            };
+            let known = |own: &(usize, Color, _)| (own.0, own.1) == (s, color);
+            let at: usize = recolored.iter().position(known).unwrap_or_else(|| {
+                recolored.push((s, color, with_label_color(series, color)));
+                recolored.len() - 1
+            });
+            let series: &crate::ir::ChartSeries = &recolored[at].2;
+            if let Some(text) = data_label_text_sharing(chart, series, index, 0.0, None) {
+                labels::PointLabel::new(chart, series, index, &text, canvas.frame)
+                    .write(out, place, middle);
+            }
         }
     }
+}
+
+/// `series` with all its labels in `color`.
+fn with_label_color(series: &crate::ir::ChartSeries, color: Color) -> crate::ir::ChartSeries {
+    let mut recolored = series.clone();
+    recolored.data_labels.text_style.color = Some(color);
+    for point in &mut recolored.data_labels.points {
+        if let Some(look) = &mut point.look {
+            look.text_style.color = Some(color);
+        }
+        for run in &mut point.runs {
+            run.style.color = Some(color);
+        }
+    }
+    recolored
 }

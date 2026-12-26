@@ -2,25 +2,28 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Cursor;
 
-use image::{GenericImageView, ImageFormat as RasterImageFormat};
+use super::picture_metadata::without_profile_and_orientation;
+use super::svg_guard::{self, Checked, Losses, Placed, Room};
+use image::{DynamicImage, GenericImageView, ImageFormat as RasterImageFormat};
 
 use crate::config::ConvertOptions;
 use crate::error::ConvertError;
 use crate::ir::{
     Alignment, ArrowHead, AxisTickMark, BarBandLayout, BaselineShiftEm, Block, BorderLineStyle,
     BorderSide, BreakClear, CellBorder, CellVerticalAlign, Chart, ChartGrouping, ChartType, Color,
-    ColumnLayout, Document, FixedElement, FixedElementKind, FixedPage, FloatingImage,
-    FloatingImageVerticalAnchor, FloatingShape, FloatingTable, FloatingTextBox, FlowPage,
-    FrameAnchor, GradientFill, HFInline, HeaderFooter, HeaderFooterFrame, HeaderFooterShapeContent,
-    HorizontalRule, HorizontalRulePaint, HorizontalRuleWidth, IconShading, ImageCrop, ImageData,
-    ImageFormat, ImageParagraphIndent, ImageParagraphSpacing, InlineTextBox, Insets,
-    LegendPosition, LineBox, LineCap, LineJoin, LineSpacing, LinkArea, LinkTarget, List, ListKind,
-    Margins, MathEquation, Metadata, PAGE_NUMBER_FIELD_CHAR, Page, PageNumberFormat, PageSize,
-    PairKerning, PaperMap, Paragraph, ParagraphStyle, PatternFill, PatternPreset,
-    PositionedTabAlignment, PositionedTabRelativeTo, Run, Shadow, Shape, ShapeKind, SheetPage,
-    SmartArt, SparklineInfo, SparklineKind, TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader,
-    TabStop, Table, TableBorderPaintModel, TableCell, TableOfContents, TableRow, TextBoxData,
-    TextBoxVerticalAlign, TextDirection, TextFrame, TextStyle, VerticalTextAlign, WrapMode,
+    ColumnLayout, Document, DrawingGroup, DrawingGroupAnchor, FixedElement, FixedElementKind,
+    FixedPage, FloatingImage, FloatingImageVerticalAnchor, FloatingShape, FloatingTable,
+    FloatingTextBox, FlowPage, FrameAlign, FrameAnchor, GradientFill, HFInline, HeaderFooter,
+    HeaderFooterFrame, HeaderFooterShapeContent, HorizontalRule, HorizontalRulePaint,
+    HorizontalRuleWidth, IconShading, ImageCrop, ImageData, ImageFormat, ImageParagraphIndent,
+    ImageParagraphSpacing, InlineTextBox, Insets, LegendPosition, LineBox, LineCap, LineJoin,
+    LineSpacing, LinkArea, LinkTarget, List, ListKind, Margins, MathEquation, Metadata,
+    PAGE_NUMBER_FIELD_CHAR, Page, PageNumberFormat, PageSize, PairKerning, PaperMap, Paragraph,
+    ParagraphStyle, PatternFill, PatternPreset, PositionedTabAlignment, PositionedTabRelativeTo,
+    Run, Shadow, Shape, ShapeKind, SheetPage, SmartArt, SparklineInfo, SparklineKind,
+    TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader, TabStop, Table, TableBorderPaintModel,
+    TableCell, TableOfContents, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection,
+    TextFrame, TextStyle, VerticalTextAlign, WrapMode,
 };
 
 use self::diagrams::{
@@ -57,14 +60,22 @@ mod line_ends;
 mod lists;
 #[path = "typst_gen_path_gradients.rs"]
 mod path_gradients;
+pub(crate) use self::path_gradients::drawn_stops;
+#[path = "pptx_directions.rs"]
+mod pptx_directions;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+pub(crate) use pptx_fonts::slide_font_stand_ins;
 #[path = "pptx_line_breaks.rs"]
 mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+pub(crate) use pptx_text_layout::natural_line_shares;
+#[path = "typst_gen_printed_patterns.rs"]
+mod printed_patterns;
+pub(crate) use printed_patterns::coverage as pattern_coverage;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -114,6 +125,99 @@ pub struct TypstOutput {
     pub source: String,
     /// Image assets referenced by the markup.
     pub images: Vec<ImageAsset>,
+    /// What was done to SVG pictures that could not be drawn as they are.
+    pub(crate) svg_changes: Vec<SvgChange>,
+    svg_places: HashMap<String, SvgPlace>,
+}
+
+/// Where an SVG picture is shown, and what to show if it cannot be drawn.
+#[derive(Debug, Clone)]
+struct SvgPlace {
+    placed: Placed,
+    /// The sizes it is shown in.
+    sizes: std::collections::HashSet<[u64; 2]>,
+    /// The bitmap kept beside it, cropped as it is.
+    twin: Option<Box<ImageData>>,
+}
+
+/// An SVG picture that had to be changed before Typst may see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SvgChange {
+    /// Its place among the document's pictures, from 1.
+    pub(crate) picture: usize,
+    pub(crate) change: SvgChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SvgChangeKind {
+    /// Parts of it are gone.
+    Mended(Losses),
+    /// The bitmap beside it is drawn.
+    Twin,
+    LeftOut,
+}
+
+/// Make every SVG picture safe to draw: this is where all of them pass,
+/// whatever document or converter they come from.
+fn guard_svg_pictures(output: &mut TypstOutput) -> Vec<SvgChange> {
+    const NOTHING: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+    let mut changes = Vec::new();
+    let mut room = Room::default();
+    for (index, image) in output.images.iter_mut().enumerate() {
+        if !image.path.ends_with(".svg") {
+            continue;
+        }
+        let place = output.svg_places.get(&image.path);
+        let placed = place.map(|place| place.placed).unwrap_or_default();
+        let checked = svg_guard::check(&image.data, placed, &mut room, super::pdf::any_text_face);
+        let change = match checked {
+            Checked::Safe => continue,
+            Checked::Mended(data, losses) => {
+                image.data = data;
+                if losses == Losses::default() {
+                    continue;
+                }
+                SvgChangeKind::Mended(losses)
+            }
+            Checked::Refused => match place.and_then(|place| place.twin.as_deref()) {
+                Some(twin) => {
+                    let (data, format) = preprocess_image_asset(twin);
+                    let stem = image.path.trim_end_matches("svg");
+                    let path = format!("{stem}{}", format.extension());
+                    let quoted = |path: &str| format!("\"{path}\"");
+                    output.source = (output.source).replace(&quoted(&image.path), &quoted(&path));
+                    image.path = path;
+                    image.data = data;
+                    SvgChangeKind::Twin
+                }
+                None => {
+                    image.data = NOTHING.to_vec();
+                    SvgChangeKind::LeftOut
+                }
+            },
+        };
+        changes.push(SvgChange {
+            picture: index + 1,
+            change,
+        });
+    }
+    changes
+}
+
+/// Give photographs in printer's colours the profile Office turns them by.
+/// Other pictures have none, and the PDF writer heeds one for four inks only
+/// where there are four.
+fn name_cmyk_profile(output: &mut TypstOutput) {
+    const PATH: &str = "office-cmyk.icc";
+    let has_inks =
+        |image: &ImageAsset| super::cmyk_pictures::jpeg_components(&image.data) == Some(4);
+    if output.images.iter().any(has_inks) {
+        (output.source).insert_str(0, &format!("#set image(icc: \"{PATH}\");"));
+        output.images.push(ImageAsset {
+            path: PATH.to_string(),
+            data: super::cmyk_profile::office_profile().to_vec(),
+        });
+    }
 }
 
 /// Maximum nesting depth for tables-within-tables, matching the parser limit.
@@ -187,6 +291,9 @@ struct GenCtx {
     flow_border_layers: [bool; 2],
     has_flow_line_numbering: bool,
     in_flow_body: bool,
+    /// Photographs are to be smoothed where a viewer enlarges them, as those
+    /// in PowerPoint's PDFs are.
+    smooths_photographs: bool,
     /// The section body is written straight into the page flow, with no
     /// single-frame wrapper around it, so a table row there can continue on
     /// the next page (issue #2217).
@@ -203,8 +310,17 @@ struct GenCtx {
     /// The pictures written so far, by the address of their bytes, each with
     /// its asset path: one placed on several pages is one asset.
     image_paths: HashMap<usize, Vec<(ImageData, String)>>,
+    /// The same by what a picture holds: each slide reads its own copy of a
+    /// logo.
+    image_paths_by_content: HashMap<u64, Vec<(ImageData, String)>>,
+    svg_places: HashMap<String, SvgPlace>,
     next_image_id: usize,
     next_text_box_id: usize,
+    /// How far down its slide the middle of the text box being written is, and
+    /// how far its text is turned, in degrees clockwise.
+    slide_text_place: (f64, f64),
+    /// How far down its slide the effects being written start.
+    slide_effects_top: f64,
     /// Whether generated table cells belong to their enclosing top-aligned floating text box.
     in_top_aligned_floating_text_box: bool,
     /// Header/footer story tables preserve their sibling-derived blank
@@ -375,6 +491,9 @@ struct GenCtx {
     /// it, when there is one (issues #2231, #2236). A top-margin frame box
     /// hangs from no flow block, so it never has one.
     flow_anchor_gap_pt: Option<f64>,
+    /// How far below the place its anchored drawings hang from a paragraph
+    /// starts (see [`write_anchored_drawings`]).
+    anchored_drawing_rise_pt: f64,
     /// The text area the previous flow section's floats wrapped in, which a
     /// continuous section in the same area keeps in force.
     carried_float_text_area_pt: Option<(f64, f64)>,
@@ -414,6 +533,7 @@ impl GenCtx {
             flow_body_is_breakable: false,
             flow_page_alignments: Vec::new(),
             flow_alignment_index: 0,
+            smooths_photographs: false,
             flow_current_alignment: crate::ir::PageVerticalAlignment::Top,
             preserve_page_after_spacing: false,
             flow_previous_after_spacing: 0.0,
@@ -421,8 +541,12 @@ impl GenCtx {
             images: Vec::new(),
             blurred_shadow_paths: HashMap::new(),
             image_paths: HashMap::new(),
+            image_paths_by_content: HashMap::new(),
+            svg_places: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
+            slide_text_place: (0.0, 0.0),
+            slide_effects_top: 0.0,
             in_top_aligned_floating_text_box: false,
             prefer_sibling_metrics_for_empty_cell_paragraphs: false,
             hf_lines_are_word_boxes: false,
@@ -469,6 +593,7 @@ impl GenCtx {
             float_wrap_pending: false,
             float_wrap_clear: None,
             flow_anchor_gap_pt: None,
+            anchored_drawing_rise_pt: 0.0,
             carried_float_text_area_pt: None,
             clears_top_margin_frame_boxes: false,
             top_margin_frame_box_follows: false,
@@ -477,28 +602,71 @@ impl GenCtx {
     }
 
     fn add_image(&mut self, image: &ImageData) -> String {
+        let path = self.path_of_image(image);
+        if path.ends_with(".svg") {
+            let place = (self.svg_places.entry(path.clone())).or_insert_with(|| SvgPlace {
+                placed: Placed {
+                    side: 0.0,
+                    uses: 0,
+                    sizes: 0,
+                },
+                sizes: Default::default(),
+                twin: None,
+            });
+            let side = image.width.unwrap_or(0.0).max(image.height.unwrap_or(0.0)) as f32;
+            let side = if side > 0.0 {
+                side
+            } else {
+                Placed::default().side
+            };
+            place.placed.side = place.placed.side.max(side);
+            place.placed.uses += 1;
+            let size = [image.width, image.height].map(|side| side.unwrap_or(0.0).to_bits());
+            place.sizes.insert(size);
+            place.placed.sizes = place.sizes.len();
+            if let (None, Some(twin)) = (&place.twin, image.data.twin())
+                && let Some(format) = crate::parser::drawingml::validated_raster_format(twin)
+            {
+                place.twin = Some(Box::new(ImageData {
+                    crop: image.crop,
+                    ..ImageData::plain(twin.clone(), format)
+                }));
+            }
+        }
+        path
+    }
+
+    fn path_of_image(&mut self, image: &ImageData) -> String {
+        let is_same = |other: &ImageData| other.crop == image.crop && other.format == image.format;
         // Holding the picture keeps its address from being used again.
-        let known: &mut Vec<(ImageData, String)> = self
-            .image_paths
-            .entry(image.data.as_ptr() as usize)
-            .or_default();
-        if let Some((_, path)) = known.iter().find(|(other, _)| {
-            other.data.is_same(&image.data)
-                && other.crop == image.crop
-                && other.format == image.format
-        }) {
+        let address = image.data.as_ptr() as usize;
+        let copies = self.image_paths.entry(address).or_default();
+        if let Some((_, path)) =
+            (copies.iter()).find(|(other, _)| other.data.is_same(&image.data) && is_same(other))
+        {
             return path.clone();
         }
-        let (data, format) = preprocess_image_asset(image);
-        let ext = format.extension();
-        let id = self.next_image_id;
-        self.next_image_id += 1;
-        let path = format!("img-{id}.{ext}");
-        known.push((image.clone(), path.clone()));
-        self.images.push(ImageAsset {
-            path: path.clone(),
-            data,
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&image.data[..], &mut hasher);
+        let content = std::hash::Hasher::finish(&hasher);
+        let alike = self.image_paths_by_content.entry(content).or_default();
+        let known = (alike.iter())
+            // The bitmap beside it counts: it may be cut out for one alone.
+            .find(|(other, _)| other.data == image.data && is_same(other))
+            .map(|(_, path)| path.clone());
+        let path = known.unwrap_or_else(|| {
+            let (data, format) = preprocess_image_asset(image);
+            let id = self.next_image_id;
+            self.next_image_id += 1;
+            let path = format!("img-{id}.{}", format.extension());
+            alike.push((image.clone(), path.clone()));
+            self.images.push(ImageAsset {
+                path: path.clone(),
+                data,
+            });
+            path
         });
+        copies.push((image.clone(), path.clone()));
         path
     }
 
@@ -657,7 +825,7 @@ fn replace_svg_length(text: &str, name: &str, value: f64) -> String {
 
 fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(crop) = image.crop.filter(|crop| !crop.is_empty()) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
     if image.format == ImageFormat::Svg {
         return match crop_svg_view_box(&image.data, crop) {
@@ -666,14 +834,18 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
         };
     }
     let Some(raster_format) = raster_image_format(image.format) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
-    let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
-        return (image.data.to_vec(), image.format);
+    let decoded = match raster_format {
+        RasterImageFormat::Jpeg => super::load_picture(&image.data),
+        _ => image::load_from_memory_with_format(&image.data, raster_format).ok(),
+    };
+    let Some(decoded) = decoded else {
+        return readable_by_typst(image);
     };
     let (width, height) = decoded.dimensions();
     let Some((left, top, crop_width, crop_height)) = crop_to_pixels(crop, width, height) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
 
     let cropped = decoded.crop_imm(left, top, crop_width, crop_height);
@@ -684,8 +856,98 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     {
         (encoded.into_inner(), ImageFormat::Png)
     } else {
-        (image.data.to_vec(), image.format)
+        readable_by_typst(image)
     }
+}
+
+/// The picture in a format Typst reads, and as Office reads it. Typst knows no
+/// BMP and no TIFF, and one picture it cannot read loses the whole document.
+fn readable_by_typst(image: &ImageData) -> (Vec<u8>, ImageFormat) {
+    let unchanged = || {
+        let data = without_profile_and_orientation(&image.data);
+        (data.unwrap_or_else(|| image.data.to_vec()), image.format)
+    };
+    if !matches!(image.format, ImageFormat::Bmp | ImageFormat::Tiff) {
+        return unchanged();
+    }
+    let Some(decoded) = raster_image_format(image.format)
+        .and_then(|format| image::load_from_memory_with_format(&image.data, format).ok())
+    else {
+        return unchanged();
+    };
+    let decoded = if image.format == ImageFormat::Tiff && tiff_alpha_is_associated(&image.data) {
+        without_premultiplied_alpha(decoded)
+    } else {
+        decoded
+    };
+    // PNG holds no floating-point samples.
+    let decoded: DynamicImage = match decoded {
+        DynamicImage::ImageRgb32F(_) => decoded.into_rgb8().into(),
+        DynamicImage::ImageRgba32F(_) => decoded.into_rgba8().into(),
+        other => other,
+    };
+    let mut encoded = Cursor::new(Vec::new());
+    match decoded.write_to(&mut encoded, RasterImageFormat::Png) {
+        Ok(()) => (encoded.into_inner(), ImageFormat::Png),
+        Err(_) => unchanged(),
+    }
+}
+
+/// Whether a TIFF's colours are stored multiplied by its alpha: its first
+/// directory's `ExtraSamples` says so.
+fn tiff_alpha_is_associated(data: &[u8]) -> bool {
+    const EXTRA_SAMPLES: usize = 338;
+    const ASSOCIATED: usize = 1;
+    let is_little = data.starts_with(b"II");
+    let number = |at: usize, length: usize| -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(length)?)?;
+        let join = |sum: usize, byte: &u8| sum << 8 | usize::from(*byte);
+        Some(if is_little {
+            bytes.iter().rev().fold(0, join)
+        } else {
+            bytes.iter().fold(0, join)
+        })
+    };
+    let find = || {
+        let directory = number(4, 4)?;
+        (0..number(directory, 2)?)
+            .map(|index| directory + 2 + index * 12)
+            .find(|&entry| number(entry, 2) == Some(EXTRA_SAMPLES))
+            .and_then(|entry| number(entry + 8, 2))
+    };
+    find() == Some(ASSOCIATED)
+}
+
+/// The picture with its colours as they are before the alpha is applied.
+fn without_premultiplied_alpha(picture: DynamicImage) -> DynamicImage {
+    let mut picture = picture;
+    match &mut picture {
+        DynamicImage::ImageRgba8(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u16::from(*value) * 255 + u16::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(255) as u8;
+                }
+            }
+        }
+        DynamicImage::ImageRgba16(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u32::from(*value) * 65_535 + u32::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(65_535) as u16;
+                }
+            }
+        }
+        DynamicImage::ImageRgba32F(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue].into_iter().filter(|_| *alpha > 0.0) {
+                    *value /= *alpha;
+                }
+            }
+        }
+        _ => {}
+    }
+    picture
 }
 
 /// Resolve the effective page size, applying paper_size and landscape overrides.
@@ -820,7 +1082,7 @@ pub(crate) fn generate_typst_with_options_and_font_context(
         Some(crate::ir::WordCompatibilityMode::Legacy)
     );
     let generated = super::font_subst::with_font_search_context(font_context, || {
-        text::with_legacy_word_justification(legacy_justification, || {
+        let mut output = text::with_legacy_word_justification(legacy_justification, || {
             let first_pass: TypstOutput =
                 text::with_rtl_shaping_exemption(false, || generate_pages(doc, options))?;
             // Whether the document shapes right-to-left is answered by the
@@ -832,7 +1094,10 @@ pub(crate) fn generate_typst_with_options_and_font_context(
                 return Ok(first_pass);
             }
             text::with_rtl_shaping_exemption(true, || generate_pages(doc, options))
-        })
+        })?;
+        output.svg_changes = guard_svg_pictures(&mut output);
+        name_cmyk_profile(&mut output);
+        Ok(output)
     });
     super::font_subst::set_declared_font_classes(previous_classes);
     generated
@@ -885,9 +1150,14 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
-        && ["o2p-pptx-body(", "o2p-pptx-table("]
-            .iter()
-            .any(|call| out[layout_functions_at..].contains(call))
+        && [
+            "o2p-pptx-body(",
+            "o2p-pptx-table(",
+            "o2p-math-grid(",
+            "o2p-math-frame(",
+        ]
+        .iter()
+        .any(|call| out[layout_functions_at..].contains(call))
     {
         let mut functions = String::new();
         pptx_text_layout::write_layout_function(&mut functions);
@@ -897,6 +1167,8 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     Ok(TypstOutput {
         source: out,
         images: ctx.images,
+        svg_changes: Vec::new(),
+        svg_places: ctx.svg_places,
     })
 }
 
@@ -941,7 +1213,12 @@ fn generate_page_sequence(
                 )?;
                 ctx.flow_section_index += 1;
             }
-            Page::Fixed(fixed) => generate_fixed_page(out, fixed, ctx, options)?,
+            Page::Fixed(fixed) => {
+                // PDF/A allows no picture that is smoothed.
+                ctx.smooths_photographs = options.pdf_standard.is_none();
+                generate_fixed_page(out, fixed, ctx, options)?;
+                ctx.smooths_photographs = false;
+            }
             Page::Sheet(sheet_page) => {
                 generate_table_page(out, sheet_page, ctx, options)?;
             }
@@ -1073,8 +1350,12 @@ fn generate_flow_page(
     // space instead, and drop the block's own `above` so it is not counted
     // twice. Word also suppresses spacing for a separate paragraph after a
     // break; continuation fragments preserve the source paragraph's before-gap.
+    let leading_drawings: usize = section_content
+        .iter()
+        .take_while(|block| is_anchored_drawing(block))
+        .count();
     let leading_gap: Option<f64> = if ctx.at_document_start && page.columns.is_none() {
-        match section_content.first() {
+        match section_content.get(leading_drawings) {
             Some(Block::Paragraph(paragraph)) => {
                 paragraph.style.space_before.filter(|gap| *gap > 0.0)
             }
@@ -1084,7 +1365,22 @@ fn generate_flow_page(
         None
     };
 
-    if let Some(gap) = leading_gap {
+    if let Some(gap) = leading_gap.filter(|_| section_content.iter().any(is_anchored_drawing)) {
+        let Some(Block::Paragraph(first)) = section_content.get_mut(leading_drawings) else {
+            unreachable!("leading_gap is only set for a leading paragraph")
+        };
+        first.style.space_before = None;
+        ctx.flow_body_is_breakable = true;
+        generate_blocks_with_layout_space_before(
+            out,
+            &section_content,
+            ctx,
+            Some((leading_drawings, gap)),
+            false,
+            false,
+            false,
+        )?;
+    } else if let Some(gap) = leading_gap {
         let Some(Block::Paragraph(first)) = section_content.first() else {
             unreachable!("leading_gap is only set for a leading paragraph")
         };
@@ -1238,7 +1534,8 @@ fn suppress_typst_spacing_at_continuous_section_start(content: &mut [Block]) {
 /// their gap at a page top as well; no Word reference shows what they keep.
 fn keep_opening_space_before_at_page_top(content: &mut [Block]) {
     let Some(first) = content
-        .first_mut()
+        .iter_mut()
+        .find(|block| !is_anchored_drawing(block))
         .filter(|block| block_has_paragraph_content(block))
     else {
         return;
@@ -1566,6 +1863,22 @@ fn is_layout_break(block: &Block) -> bool {
     matches!(block, Block::PageBreak | Block::ColumnBreak)
 }
 
+/// Whether `block` is a drawing hung from the paragraph after it, WordArt
+/// above all. That paragraph is still the neighbour of the one before.
+fn is_anchored_drawing(block: &Block) -> bool {
+    match block {
+        Block::DrawingGroup(drawing) => drawing.anchor.is_some(),
+        Block::TextFrame(frame) => {
+            matches!(frame.content.as_slice(), [Block::DrawingGroup(_)])
+        }
+        _ => false,
+    }
+}
+
+fn stands_outside_the_flow(block: &Block) -> bool {
+    is_layout_break(block) || is_anchored_drawing(block)
+}
+
 fn paragraph_borders_join_across_layout_boundary(
     previous_blocks: &[Block],
     next_blocks: &[Block],
@@ -1629,7 +1942,9 @@ fn generate_column_section_page(
             let mut cell_content: Vec<Block> =
                 segment.iter().map(|block| (*block).clone()).collect();
             if segment_index > 0
-                && let Some(first_block) = cell_content.first_mut()
+                && let Some(first_block) = cell_content
+                    .iter_mut()
+                    .find(|block| !is_anchored_drawing(block))
             {
                 let has_content_before_column_break: bool = segments[..segment_index]
                     .iter()
@@ -1879,6 +2194,7 @@ fn generate_fixed_page(
         );
     }
     out.push('\n');
+    let _ = writeln!(out, "#metadata(\"{}\")", super::symbol_text::MARKER);
 
     let occluding_images: Vec<(usize, &FixedElement)> = page
         .elements
@@ -3374,6 +3690,9 @@ fn generate_fixed_element(
 
     match &elem.kind {
         FixedElementKind::TextBox(text_box) => {
+            let turn = text_box.shape_rotation_deg.unwrap_or(0.0)
+                + text_box.text_rotation_deg.unwrap_or(0.0);
+            ctx.slide_text_place = (ctx.slide_effects_top + elem.y + elem.height / 2.0, turn);
             text::with_drawingml_highlight(|| generate_fixed_text_box(out, elem, text_box, ctx))?
         }
         FixedElementKind::Image(img) => {
@@ -3510,14 +3829,22 @@ fn generate_fixed_element(
         FixedElementKind::Chart(chart) => {
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
-            generate_chart_in(out, chart, Some((elem.width, elem.height)));
-            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+            let chart = pptx_fonts::chart_in_printed_fonts(chart);
+            generate_chart_in(out, &chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, &chart, (elem.width, elem.height), ctx);
         }
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;
         }
         FixedElementKind::Warped(warped) => {
             projection::write_warped(out, warped, ctx)?;
+        }
+        FixedElementKind::Effected(effected) => {
+            let outer = ctx.slide_effects_top;
+            ctx.slide_effects_top += elem.y;
+            let written = projection::write_effected(out, effected, (elem.width, elem.height), ctx);
+            ctx.slide_effects_top = outer;
+            written?;
         }
     }
 
@@ -3633,6 +3960,24 @@ fn write_text_box_frame_open(
     }
 }
 
+/// Keep text a tenth of a degree off an exact diagonal, on its steeper side.
+///
+/// Viewers built on MuPDF run a font's hinting program for turned text too,
+/// and the programs of Calibri and Carlito go wrong at 45 degrees and just
+/// short of it: their glyphs fill the page. The turn moves the end of a line of
+/// 200 points by a third of a point.
+fn off_the_diagonal(degrees: f64) -> f64 {
+    const NUDGE_DEG: f64 = 0.1;
+    let past: f64 = degrees.rem_euclid(180.0);
+    if (past - 45.0).abs() < NUDGE_DEG {
+        degrees - past + 45.0 + NUDGE_DEG
+    } else if (past - 135.0).abs() < NUDGE_DEG {
+        degrees - past + 135.0 - NUDGE_DEG
+    } else {
+        degrees
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3653,6 +3998,12 @@ fn generate_fixed_text_box(
     // the region is unaffected: the shift is exactly what `origin: center`
     // resolved to there.
     if let Some(rotation) = text_box.shape_rotation_deg.filter(|deg| *deg != 0.0) {
+        let rotation: f64 = if text_box.powerpoint.is_some() {
+            let within: f64 = text_box.text_rotation_deg.unwrap_or(0.0);
+            off_the_diagonal(rotation + within) - within
+        } else {
+            rotation
+        };
         let mut inner: TextBoxData = text_box.clone();
         inner.shape_rotation_deg = None;
         let (dx, dy): (f64, f64) = centre_pivot_shift(
@@ -4980,6 +5331,8 @@ fn page_anchored_header_shape_bottom_pt(
         .shapes
         .iter()
         .filter(|shape| !shape.flows_in_story)
+        // The body runs over a watermark.
+        .filter(|shape| !matches!(shape.content, HeaderFooterShapeContent::WordArt(_)))
         .filter(|shape| shape.frame.vertical_anchor == crate::ir::FrameAnchor::Page)
         .filter_map(|shape| {
             if shape.height <= 0.0 {
@@ -5014,7 +5367,9 @@ fn hf_story_tables_height_pt(header: &HeaderFooter, line_grid_pitch: Option<f64>
                 }
                 height_pt
             }
-            HeaderFooterShapeContent::Shape(_) | HeaderFooterShapeContent::Picture(_) => None,
+            HeaderFooterShapeContent::Shape(_)
+            | HeaderFooterShapeContent::Picture(_)
+            | HeaderFooterShapeContent::WordArt(_) => None,
         })
         .sum()
 }
@@ -5578,6 +5933,28 @@ fn generate_page_anchored_hf_elements(
                     format_f64(y)
                 );
                 generate_image(out, &picture.image, ctx);
+                out.push_str("]\n");
+            }
+            HeaderFooterShapeContent::WordArt(drawing) => {
+                if element.behind_text != behind_text {
+                    continue;
+                }
+                let (x, y) = page_relative_hf_paragraph_shape_position(
+                    hf, element, page, page_size, is_footer,
+                )
+                .unwrap_or_else(|| {
+                    (
+                        page_relative_hf_table_x(element, page, page_size),
+                        page_relative_hf_table_y(element, hf, page, page_size, is_footer),
+                    )
+                });
+                let _ = write!(
+                    out,
+                    "#place(top + left, dx: {}pt, dy: {}pt)[",
+                    format_f64(x),
+                    format_f64(y)
+                );
+                generate_drawing_group_frame(out, drawing, ctx)?;
                 out.push_str("]\n");
             }
         }
@@ -7604,14 +7981,28 @@ fn generate_blocks_with_layout_space_before(
     let mut index: usize = 0;
     let mut shared_border_frame_end: Option<usize> = None;
     let mut pending_after_shading_space_pt: f64 = 0.0;
+    let mut held_paragraph: Option<usize> = None;
     while index < blocks.len() {
         if index > 0 {
             out.push('\n');
         }
 
-        if let Some((space_index, space_before)) = layout_space_before
-            && index == space_index
+        let space_before_paragraph = |paragraph: usize| {
+            layout_space_before
+                .filter(|(space_index, _)| *space_index == paragraph)
+                .map(|(_, space_before)| space_before)
+        };
+        if held_paragraph.is_none()
+            && let Some(paragraph) = paragraph_of_anchored_drawings(blocks, index, ctx)
         {
+            let space_before: Option<f64> = space_before_paragraph(paragraph);
+            if let Some(space_before) = space_before {
+                write_explicit_vertical_space(out, space_before);
+            }
+            write_anchored_drawings(out, blocks, index..paragraph, space_before, ctx)?;
+            held_paragraph = Some(paragraph);
+            index = paragraph;
+        } else if let Some(space_before) = space_before_paragraph(index) {
             write_explicit_vertical_space(out, space_before);
         }
 
@@ -7663,13 +8054,19 @@ fn generate_blocks_with_layout_space_before(
         if !matches!(blocks[index], Block::TextFrame(_)) {
             ctx.frame_box_carry_text_bottom_pt = None;
         }
+        // The drawings of a paragraph come before it, so not between a break
+        // and what follows that.
+        let previous: Option<usize> = (0..index)
+            .rev()
+            .find(|previous| !is_anchored_drawing(&blocks[*previous]));
         let follows_column_break: bool =
-            index > 0 && matches!(blocks[index - 1], Block::ColumnBreak);
-        let follows_source_paragraph_page_break: bool = index > 0
-            && matches!(blocks[index - 1], Block::PageBreak)
+            previous.is_some_and(|index| matches!(blocks[index], Block::ColumnBreak));
+        let follows_source_paragraph_page_break: bool = previous
+            .is_some_and(|index| matches!(blocks[index], Block::PageBreak))
             && block_starts_after_layout_break(&blocks[index]);
-        let follows_initial_page_break: bool =
-            ctx.at_document_start && index == 1 && matches!(blocks.first(), Some(Block::PageBreak));
+        let follows_initial_page_break: bool = ctx.at_document_start
+            && previous == Some(0)
+            && matches!(blocks.first(), Some(Block::PageBreak));
         let empty_paragraph_page_break_shading_space_pt: Option<f64> =
             if is_empty_paragraph_block(&block)
                 && !block_starts_after_layout_break(&block)
@@ -7694,7 +8091,8 @@ fn generate_blocks_with_layout_space_before(
         {
             let has_content_before_layout_break: bool = (follows_column_break
                 || follows_source_paragraph_page_break)
-                && blocks[..index - 1].iter().any(block_has_paragraph_content);
+                && previous
+                    .is_some_and(|index| blocks[..index].iter().any(block_has_paragraph_content));
             generate_block_after_layout_break(out, &block, has_content_before_layout_break, ctx)?;
         } else {
             generate_block(out, &block, ctx)?;
@@ -7710,6 +8108,10 @@ fn generate_blocks_with_layout_space_before(
         {
             write_paragraph_after_spacing_shading_block(out, style, space_after_pt);
         }
+        if held_paragraph == Some(index) {
+            out.push_str("\n]\n");
+            held_paragraph = None;
+        }
         if shared_border_frame_end == Some(index + 1) {
             out.push_str("\n]\n");
             shared_border_frame_end = None;
@@ -7718,6 +8120,62 @@ fn generate_blocks_with_layout_space_before(
     }
 
     Ok(())
+}
+
+/// The paragraph the anchored drawings from `index` on hang from, where the two
+/// can be kept in one block.
+///
+/// TODO(drawings of a list item, or of the first of paragraphs in one border):
+/// they are placed on their own, and stay behind when the item or paragraph
+/// goes to the next page.
+fn paragraph_of_anchored_drawings(blocks: &[Block], index: usize, ctx: &GenCtx) -> Option<usize> {
+    if !is_anchored_drawing(&blocks[index]) || ctx.preserve_page_after_spacing {
+        return None;
+    }
+    let paragraph: usize =
+        (index..blocks.len()).find(|index| !is_anchored_drawing(&blocks[*index]))?;
+    let opens_border_frame: bool =
+        paragraph_border_group_bounds(blocks, paragraph).is_some_and(|(start, _)| start >= index);
+    (matches!(blocks[paragraph], Block::Paragraph(_) | Block::Caption(_)) && !opens_border_frame)
+        .then_some(paragraph)
+}
+
+/// Open a block for a paragraph and draw what is anchored to it at its top, so
+/// that both go to the next page together. The block stands off its neighbours
+/// as the paragraph would.
+///
+/// Word hangs a drawing from the end of the gap after the paragraph before. The
+/// larger gap before its own paragraph, or `space_before` written already,
+/// moves only the text.
+fn write_anchored_drawings(
+    out: &mut String,
+    blocks: &[Block],
+    drawings: std::ops::Range<usize>,
+    space_before: Option<f64>,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let (before, after): (f64, f64) =
+        section_alignment::paragraph_edge_spacing(&blocks[drawings.end]).unwrap_or_default();
+    let gap_before: Option<f64> = (0..drawings.start)
+        .rev()
+        .map(|index| &blocks[index])
+        .find(|block| !section_alignment::leaves_flow_gap_unchanged(block))
+        .filter(|block| !is_layout_break(block))
+        .map(|block| section_alignment::paragraph_edge_spacing(block).map_or(0.0, |gaps| gaps.1));
+    let _ = writeln!(
+        out,
+        "#block(width: 100%, above: {}pt, below: {}pt)[",
+        format_f64(before),
+        format_f64(after)
+    );
+    let rise: f64 =
+        space_before.unwrap_or_else(|| gap_before.map_or(0.0, |gap| (before - gap).max(0.0)));
+    let enclosing: f64 = std::mem::replace(&mut ctx.anchored_drawing_rise_pt, rise);
+    let result: Result<(), ConvertError> = blocks[drawings]
+        .iter()
+        .try_for_each(|block| generate_block(out, block, ctx));
+    ctx.anchored_drawing_rise_pt = enclosing;
+    result
 }
 
 /// The gap Typst lays after the flow block before the text-anchored text
@@ -7774,11 +8232,11 @@ fn take_joined_paragraph_after_shading_space(block: &mut Block) -> Option<f64> {
 fn previous_non_layout_block_index(blocks: &[Block], index: usize) -> Option<usize> {
     (0..index)
         .rev()
-        .find(|previous_index| !is_layout_break(&blocks[*previous_index]))
+        .find(|previous_index| !stands_outside_the_flow(&blocks[*previous_index]))
 }
 
 fn next_non_layout_block_index(blocks: &[Block], index: usize) -> Option<usize> {
-    (index + 1..blocks.len()).find(|next_index| !is_layout_break(&blocks[*next_index]))
+    (index + 1..blocks.len()).find(|next_index| !stands_outside_the_flow(&blocks[*next_index]))
 }
 
 /// Return the contiguous run of paragraph blocks with identical paragraph
@@ -7788,14 +8246,21 @@ fn paragraph_border_group_bounds(blocks: &[Block], index: usize) -> Option<(usiz
     paragraph_border_style(blocks.get(index)?)?
         .border
         .as_ref()?;
+    let joins = |from: usize, to: Option<usize>| {
+        to.filter(|to| paragraph_borders_match(&blocks[from], &blocks[*to]))
+    };
+    let neighbour = |mut indices: Box<dyn Iterator<Item = usize>>| {
+        indices.find(|index| !is_anchored_drawing(&blocks[*index]))
+    };
     let mut start: usize = index;
-    while start > 0 && paragraph_borders_match(&blocks[start - 1], &blocks[start]) {
-        start -= 1;
+    while let Some(previous) = joins(start, neighbour(Box::new((0..start).rev()))) {
+        start = previous;
     }
-    let mut end: usize = index + 1;
-    while end < blocks.len() && paragraph_borders_match(&blocks[end - 1], &blocks[end]) {
-        end += 1;
+    let mut last: usize = index;
+    while let Some(next) = joins(last, neighbour(Box::new(last + 1..blocks.len()))) {
+        last = next;
     }
+    let end: usize = last + 1;
     (end > start + 1 && blocks[start..end].iter().any(block_has_paragraph_content))
         .then_some((start, end))
 }
@@ -8556,9 +9021,10 @@ fn format_insets(insets: &Insets) -> String {
 fn border_line_style_to_typst(style: BorderLineStyle) -> &'static str {
     match style {
         BorderLineStyle::Solid => "solid",
-        BorderLineStyle::Dashed | BorderLineStyle::SystemDash | BorderLineStyle::LargeDash => {
-            "dashed"
-        }
+        BorderLineStyle::Dashed
+        | BorderLineStyle::SystemDash
+        | BorderLineStyle::LargeDash
+        | BorderLineStyle::Custom(_) => "dashed",
         BorderLineStyle::Dotted | BorderLineStyle::SystemDot => "dotted",
         BorderLineStyle::DashDot
         | BorderLineStyle::DashDotDot
@@ -8680,6 +9146,9 @@ fn generate_image(out: &mut String, img: &ImageData, ctx: &mut GenCtx) {
     // pixel data.  "stretch" ensures the rendered size matches.
     if img.width.is_some() && img.height.is_some() {
         out.push_str(", fit: \"stretch\"");
+    }
+    if ctx.smooths_photographs && img.format == crate::ir::ImageFormat::Jpeg {
+        out.push_str(", scaling: \"smooth\"");
     }
 
     out.push_str(")\n");
@@ -9038,11 +9507,18 @@ fn generate_text_frame(
         out.push_str("#v(0pt, weak: true)\n");
     }
     let vertical_space: f64 = frame.vertical_space;
+    let offset_y: f64 = frame.y + anchor_gap.unwrap_or(0.0) - vertical_space;
+    let rise: f64 = ctx.anchored_drawing_rise_pt;
+    let (context, offset_y): (&str, String) = if rise > 0.0 {
+        let margins = ctx.active_page_margins.unwrap_or_default();
+        ("context ", raised(offset_y, rise, &margins))
+    } else {
+        ("", format!("{}pt", format_f64(offset_y)))
+    };
     let _ = writeln!(
         out,
-        "#place(left, dx: {}pt, dy: {}pt)[",
-        format_f64(frame.x),
-        format_f64(frame.y + anchor_gap.unwrap_or(0.0) - vertical_space)
+        "#{context}place(left, dx: {}pt, dy: {offset_y})[",
+        format_f64(frame.x)
     );
     // The paragraphs after an exact frame start at its anchor, so once they
     // have advanced past its bottom edge none of them can meet it; an
@@ -9330,19 +9806,51 @@ fn generate_drawing_group(
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     if let Some(anchor) = &group.anchor {
-        out.push_str("#box(width: 0pt, height: 0pt)[#context [\n");
+        // The text's own frame is as wide as whatever holds the text, so there
+        // the alignment is Typst's.
+        let text_align: Option<FrameAlign> = anchor
+            .horizontal_align
+            .filter(|_| anchor.horizontal_anchor == FrameAnchor::Text);
+        let (side, own_share): (&str, f64) = match text_align {
+            None | Some(FrameAlign::Start) => ("left", 0.0),
+            Some(FrameAlign::Center) => ("center", 0.5),
+            Some(FrameAlign::End) => ("right", 1.0),
+        };
+        // Placed where the flow has got to, it takes no line of its own.
+        let _ = writeln!(
+            out,
+            "#place({side})[#box(width: 0pt, height: 0pt)[#context ["
+        );
+        let rise: f64 = ctx.anchored_drawing_rise_pt;
         let margins = ctx.active_page_margins.unwrap_or_default();
-        let x_origin = if anchor.horizontal_anchor == FrameAnchor::Margin {
-            margins.left
-        } else {
-            0.0
+        let page = ctx.active_page_size.unwrap_or_default();
+        // Where the anchor's frame starts and how much of the page it has.
+        let (x_origin, x_room) = match anchor.horizontal_anchor {
+            FrameAnchor::Page => (0.0, page.width),
+            FrameAnchor::Margin | FrameAnchor::Text => {
+                (margins.left, page.width - margins.left - margins.right)
+            }
         };
-        let y_origin = if anchor.vertical_anchor == FrameAnchor::Margin {
-            margins.top
-        } else {
-            0.0
+        let (y_origin, y_room) = match anchor.vertical_anchor {
+            FrameAnchor::Page => (0.0, page.height),
+            FrameAnchor::Margin | FrameAnchor::Text => {
+                (margins.top, page.height - margins.top - margins.bottom)
+            }
         };
-        let x = if anchor.horizontal_anchor == FrameAnchor::Text {
+        let aligned = |origin: f64, room: f64, align, extent: f64| {
+            format!(
+                "{}pt",
+                format_f64(origin + aligned_offset(align, room.max(0.0), Some(extent)))
+            )
+        };
+        let x = if text_align.is_some() {
+            format!("{}pt", format_f64(-own_share * group.width))
+        } else if anchor.horizontal_align.is_some() {
+            format!(
+                "{} - here().position().x",
+                aligned(x_origin, x_room, anchor.horizontal_align, group.width)
+            )
+        } else if anchor.horizontal_anchor == FrameAnchor::Text {
             format!("{}pt", format_f64(anchor.offset_x))
         } else {
             format!(
@@ -9350,7 +9858,14 @@ fn generate_drawing_group(
                 format_f64(x_origin + anchor.offset_x)
             )
         };
-        let y = if anchor.vertical_anchor == FrameAnchor::Text {
+        let y = if anchor.vertical_align.is_some() && anchor.vertical_anchor != FrameAnchor::Text {
+            format!(
+                "{} - here().position().y",
+                aligned(y_origin, y_room, anchor.vertical_align, group.height)
+            )
+        } else if anchor.vertical_anchor == FrameAnchor::Text && rise > 0.0 {
+            raised(anchor.offset_y, rise, &margins)
+        } else if anchor.vertical_anchor == FrameAnchor::Text {
             format!("{}pt", format_f64(anchor.offset_y))
         } else {
             format!(
@@ -9369,6 +9884,31 @@ fn generate_drawing_group(
         }
         out.push_str(")[\n");
     }
+    generate_drawing_group_frame(out, group, ctx)?;
+    if group.anchor.is_some() {
+        out.push_str("]\n]]]\n");
+    }
+    Ok(())
+}
+
+/// How far below its place in the flow something hangs that is anchored `rise`
+/// above it. At the top of a page there is no gap to hang above. Needs a
+/// context.
+fn raised(offset_y: f64, rise: f64, margins: &Margins) -> String {
+    format!(
+        "{}pt - if here().position().y > {}pt {{ {}pt }} else {{ 0pt }}",
+        format_f64(offset_y),
+        format_f64(margins.top + 0.5),
+        format_f64(rise)
+    )
+}
+
+/// A drawing group's own box, wherever it is put.
+fn generate_drawing_group_frame(
+    out: &mut String,
+    group: &crate::ir::DrawingGroup,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
     let _ = writeln!(
         out,
         "#block(width: {}pt, height: {}pt, breakable: false, above: 0pt, below: 0pt)[",
@@ -9383,9 +9923,6 @@ fn generate_drawing_group(
         generate_fixed_element(out, element, group.height, ctx)?;
     }
     out.push_str("]\n");
-    if group.anchor.is_some() {
-        out.push_str("]\n]]\n");
-    }
     Ok(())
 }
 
@@ -9866,6 +10403,8 @@ fn generate_fixed_text_box_block(
         Block::List(list) if can_render_fixed_text_list_inline(list) => {
             generate_fixed_text_list(out, list, true, available_width_pt, true, baseline_mode)
         }
+        // Only Word stands a drawing on a line, and drawing it takes a context.
+        Block::Paragraph(para) if holds_inline_drawing(para) => generate_block(out, block, ctx),
         Block::Paragraph(para) => {
             generate_fixed_text_paragraph(out, para, available_width_pt, no_wrap, baseline_mode)
         }
@@ -9896,6 +10435,14 @@ fn generate_fixed_text_box_block(
         }
         _ => generate_block(out, block, ctx),
     }
+}
+
+fn holds_inline_drawing(paragraph: &Paragraph) -> bool {
+    let mut boxes = paragraph
+        .runs
+        .iter()
+        .filter_map(|run| run.inline_box.as_deref());
+    boxes.any(|inline| matches!(inline.content.as_slice(), [Block::DrawingGroup(_)]))
 }
 
 fn generate_fixed_text_paragraph(
