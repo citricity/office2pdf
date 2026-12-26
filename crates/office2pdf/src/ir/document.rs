@@ -267,16 +267,18 @@ pub enum FixedElementKind {
     Effected(Box<EffectedElement>),
 }
 
-/// A text box and the `a:prstTxWarp` its text is fitted to.
+/// A text box and the warp its text is fitted to: an `a:prstTxWarp`, or the shape
+/// of old-style (VML) WordArt.
 #[derive(Debug, Clone)]
 pub struct WarpedText {
     /// The text box, with neither fill nor turn of its own.
     pub element: FixedElement,
-    /// The `prst` name, such as `textArchUp`.
+    /// The `prst` name, such as `textArchUp`, also for the VML shape like it. VML's
+    /// own are `vmlInflateTop` and `vmlInflateBottom`.
     pub preset: String,
-    /// The `a:avLst` values by name.
+    /// The `a:avLst` values by name, or those a VML `adj` comes to.
     pub adjustments: Vec<(String, f64)>,
-    /// `fromWordArt="1"`: text along a curve is as large as the curve holds.
+    /// `fromWordArt="1"`, and VML shapes along a curve: text along a curve is as large as the curve holds.
     pub fills_track: bool,
     /// Clockwise turn of the whole box about its centre.
     pub rotation_deg: f64,

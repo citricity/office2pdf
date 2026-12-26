@@ -238,3 +238,183 @@ fn absurd_measures_still_convert() {
         }
     }
 }
+
+const RED: &str =
+    "position:absolute;margin-left:200pt;margin-top:5pt;width:80pt;height:30pt;z-index:1";
+
+/// Where the first run that starts with `text` is on a page.
+fn place(package: &[u8], page: usize, text: &str) -> (f64, f64) {
+    let runs = runs(package, page);
+    let run = runs.iter().find(|run| run.text.starts_with(text));
+    let run = run.unwrap_or_else(|| panic!("no {text:?} on page {page}"));
+    (run.left_pt, run.baseline_pt)
+}
+
+fn assert_near(found: (f64, f64), wanted: (f64, f64)) {
+    let is_near = (found.0 - wanted.0).abs() < 0.1 && (found.1 - wanted.1).abs() < 0.1;
+    assert!(is_near, "{found:?} is not {wanted:?}");
+}
+
+/// WordArt that text keeps clear of.
+fn wrapped(art: &str, kind: &str) -> String {
+    let wrap = format!(
+        r#"<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" type="{kind}"/><v:fill"#
+    );
+    art.replace("<v:fill", &wrap)
+}
+
+fn styled(properties: &str, runs: &str) -> String {
+    format!("<w:p><w:pPr>{properties}</w:pPr>{runs}</w:p>")
+}
+
+/// Word's exports: WordArt anchored to a paragraph leaves all text where it is.
+#[test]
+fn anchored_word_art_moves_no_text() {
+    let spaced = r#"<w:spacing w:before="240" w:after="200"/>"#;
+    let side = |side: &str| format!(r#"<w:{side} w:val="single" w:sz="8" w:space="4"/>"#);
+    let bordered = format!("<w:pBdr>{}{}</w:pBdr>", side("top"), side("bottom"));
+    let art = word_art(RED, "Art");
+    let wrapped = wrapped(&art, "square");
+    for art in [&art, &wrapped] {
+        for (properties, with_art) in [(spaced, 0), (spaced, 1), (bordered.as_str(), 1)] {
+            let body = |art: &str| {
+                let art = |at: usize| if at == with_art { art } else { "" };
+                let paragraph = |at: usize, words: &str| {
+                    styled(properties, &format!("{}{}", art(at), text(words)))
+                };
+                format!("{}{}", paragraph(0, "First"), paragraph(1, "Second"))
+            };
+            let plain = build_package(&body(""), None);
+            let package = build_package(&body(art), None);
+            for words in ["First", "Second"] {
+                assert_near(place(&package, 0, words), place(&plain, 0, words));
+            }
+        }
+    }
+}
+
+/// Word hangs a drawing from the end of the gap after the paragraph before,
+/// however large its own paragraph's gap is.
+#[test]
+fn anchored_word_art_hangs_above_its_paragraphs_gap() {
+    let body = |before: u32| {
+        let after = r#"<w:spacing w:before="0" w:after="160"/>"#;
+        let gap = format!(r#"<w:spacing w:before="{before}"/>"#);
+        let runs = format!("{}{}", word_art(RED, "Art"), text("Second"));
+        let package = format!("{}{}", styled(after, &text("First")), styled(&gap, &runs));
+        build_package(&package, None)
+    };
+    assert_near(place(&body(600), 0, "A"), place(&body(0), 0, "A"));
+}
+
+/// A paragraph that goes to the next page takes its WordArt along.
+#[test]
+fn anchored_word_art_stays_with_its_paragraph() {
+    let on_page = "position:absolute;margin-left:300pt;margin-top:300pt;width:80pt;height:30pt;z-index:1;mso-position-horizontal-relative:page;mso-position-vertical-relative:page";
+    let free = [RED, on_page].map(|style| word_art(style, "Art"));
+    let wrapped = wrapped(&free[0], "square");
+    for art in [&free[0], &free[1], &wrapped] {
+        let mut body: String = paragraph(&text("Line")).repeat(20);
+        body += &styled(
+            r#"<w:spacing w:before="12000"/>"#,
+            &format!("{art}{}", text("Second")),
+        );
+        let package = build_package(&body, None);
+        place(&package, 1, "Second");
+        // There is no gap to hang above at the top of a page.
+        assert!(place(&package, 1, "A").1 > 72.0);
+    }
+}
+
+fn two_cells(second: &str) -> String {
+    let cell = |content: &str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{content}</w:tc>"#)
+    };
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        cell(&paragraph(&text("Left"))),
+        cell(second)
+    )
+}
+
+#[test]
+fn word_art_is_aligned_in_its_cell() {
+    let at = |alignment: &str| {
+        let style = format!("{RED};mso-position-horizontal:{alignment}");
+        let runs = format!("{}{}", word_art(&style, "Art"), text("Right"));
+        let package = build_package(&two_cells(&paragraph(&runs)), None);
+        (place(&package, 0, "A").0, place(&package, 0, "Right").0)
+    };
+    let ((left, cell), (centre, _), (right, _)) = (at("left"), at("center"), at("right"));
+    assert!((left - cell).abs() < 3.0, "{left} {cell}");
+    // The cell has 200pt, the drawing 80.
+    assert!((centre - left - 60.0).abs() < 1.0, "{centre} {left}");
+    assert!((right - left - 120.0).abs() < 1.0, "{right} {left}");
+}
+
+/// Text keeps clear of it below, as Word has it where there is no room beside.
+#[test]
+fn wrapped_word_art_in_a_cell_keeps_its_offset() {
+    let style = RED.replace("margin-left:200pt", "margin-left:10pt");
+    let art = word_art(&style, "Art");
+    let wrapped = wrapped(&art, "topAndBottom");
+    let package = |art: &str| {
+        let runs = format!("{art}{}", text("Right"));
+        build_package(&two_cells(&paragraph(&runs)), None)
+    };
+    let (free, wrapped, bare) = (package(&art), package(&wrapped), package(""));
+    assert_near(place(&wrapped, 0, "A"), place(&free, 0, "A"));
+    let (x, y) = place(&bare, 0, "Right");
+    assert_near(place(&wrapped, 0, "Right"), (x, y + 35.0));
+}
+
+/// Hidden text says so with `w:vanish`, which can also be switched off.
+#[test]
+fn a_watermark_of_text_that_is_not_hidden_is_read() {
+    for (value, is_shown) in [
+        ("", false),
+        (r#" w:val="0""#, true),
+        (r#" w:val="1""#, false),
+    ] {
+        let properties = format!("<w:r><w:rPr><w:vanish{value}/></w:rPr>");
+        let header = paragraph(&word_art(WATERMARK_STYLE, "Sample").replace("<w:r>", &properties));
+        let package = build_package(&paragraph(&text("Body")), Some(&header));
+        let words = words(&pdf(&package, false));
+        assert_eq!(words.contains("Sample"), is_shown, "{value}: {words}");
+    }
+}
+
+/// WordArt in a text box of a header is where the box is.
+#[test]
+fn word_art_in_a_header_text_box_is_drawn_in_the_box() {
+    let art = word_art("width:80pt;height:30pt", "Art");
+    let content = format!("<w:txbxContent>{}</w:txbxContent>", paragraph(&art));
+    let vml = |style: &str| {
+        format!(
+            r#"<w:r><w:pict><v:shape style="{style}"><v:textbox>{content}</v:textbox></v:shape></w:pict></w:r>"#
+        )
+    };
+    let drawing = |hidden: &str| {
+        format!(
+            r#"<w:r><w:drawing><wp:anchor behindDoc="0"><wp:positionH relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>381000</wp:posOffset></wp:positionV><wp:extent cx="2540000" cy="1270000"/><wp:docPr id="1" name="Box"{hidden}/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr/><wps:txbx>{content}</wps:txbx><wps:bodyPr lIns="91440" tIns="45720"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+        )
+    };
+    let placed = "position:absolute;margin-left:100pt;margin-top:30pt;width:200pt;height:100pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page";
+    let package = |header: &str| {
+        let header = paragraph(header);
+        build_package(&paragraph(&text("Body")), Some(&header))
+    };
+    let shapes = [package(&vml(placed)), package(&drawing(""))];
+    for package in &shapes {
+        let (x, y) = place(package, 0, "A");
+        // The box is at (100, 30) and its text 7.2 and 3.6 further in.
+        assert!((x - 107.2).abs() < 3.0, "{x}");
+        assert!((33.6..64.0).contains(&y), "{y}");
+    }
+    for hidden in [
+        package(&vml(&format!("{placed};visibility:hidden"))),
+        package(&drawing(r#" hidden="1""#)),
+    ] {
+        assert!(!words(&pdf(&hidden, false)).contains("Art"));
+    }
+}

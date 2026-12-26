@@ -2,7 +2,8 @@
 //!
 //! A warp is either a set of bands, each a top and a bottom line between which
 //! the text is stretched, or a set of tracks that the text runs along at its
-//! own size. The presets' guides are those of `presetTextWarpDefinitions`.
+//! own size. The presets' guides are those of `presetTextWarpDefinitions`,
+//! but for the two of old-style (VML) WordArt that are unlike any of them.
 
 use std::f64::consts::{PI, TAU};
 

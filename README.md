@@ -353,8 +353,10 @@ line, in run order, with its bottom edge on the baseline; in the IR it rides
 `Run::inline_box`. Pictures with no text beside them remain `Image` or
 `InlineImages` blocks.
 DOCX old-style (VML) WordArt and watermarks are drawn as Word draws them, their
-words being searchable text. Their letter spacing, flips, and pattern, picture
-and radial fills are not applied.
+words being searchable text. Their letter spacing, flips, 3-D depth, and
+pattern and picture fills are not applied, and radial gradients are drawn as
+linear ones. Text runs under WordArt placed on the page or its margins that Word
+would wrap it around, and in a table cell it goes below instead of beside.
 
 DOCX picture crops apply per picture, including body, header and footer images.
 Crops extending beyond the original image are not yet rendered.

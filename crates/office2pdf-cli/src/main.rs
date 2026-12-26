@@ -181,7 +181,7 @@ struct Cli {
     #[arg(long)]
     straighten_wordart: bool,
 
-    /// Print text without shadows, glows, reflections, bevels and other effects that copy its shape as a picture, so that it can be searched and redacted. Warns of pages where some text still cannot be seen: transparent, covered, or hard to tell from the colour behind it. Not covered: words inside pictures and the effects of those pictures. Word and Excel files print no text effects, but get the warnings too; default: with them, as PowerPoint exports
+    /// Print text without shadows, glows, reflections, bevels and other effects that copy its shape as a picture, so that it can be searched and redacted. Warns of pages where some text still cannot be seen: transparent, covered, or hard to tell from the colour behind it. Not covered: words inside pictures and the effects of those pictures. In Word files only old-style WordArt and watermarks print effects, and in Excel files no text does, but both get the warnings too; default: with them, as PowerPoint and Word export
     #[arg(long)]
     disable_text_effects: bool,
 

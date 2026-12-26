@@ -178,7 +178,8 @@ impl RunScanContext {
         let mut skipped_depth: usize = 0;
         let mut dropped_depth: usize = 0;
         // The converted run whose own `w:pict` is open. A VML picture is
-        // otherwise skipped, but its horizontal rule is the run's content.
+        // otherwise skipped, but its horizontal rule and its WordArt are the
+        // run's content.
         let mut pict_run: Option<(usize, usize)> = None;
         let mut word_art = WordArtReader::default();
 

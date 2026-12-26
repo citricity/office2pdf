@@ -4457,7 +4457,10 @@ fn generate_cell_content(
             }
             Block::FloatingImage(fi) => generate_floating_image(out, fi, ctx),
             Block::FloatingTextBox(ftb) => generate_floating_text_box(out, ftb, ctx)?,
-            // The parser lifts only body paragraphs into frames; a cell
+            Block::TextFrame(frame) if is_anchored_drawing(block) => {
+                generate_cell_wrapped_drawing(out, frame, ctx)?;
+            }
+            // Of paragraphs the parser lifts only the body's into frames; a cell
             // would lay a frame's paragraphs out in place.
             Block::TextFrame(frame) => generate_cell_content(out, &frame.content, ctx)?,
             Block::FloatingShape(fs) => generate_floating_shape(out, fs, ctx),
@@ -4552,6 +4555,44 @@ fn cell_paragraph_context<'a>(
         sheet_cell_box: ctx.sheet_cell_box,
         in_top_aligned_floating_text_box: ctx.in_top_aligned_floating_text_box,
     }
+}
+
+/// A drawing in a cell whose text keeps clear of it. Word keeps it inside the
+/// cell and starts the text below it, unless there is room beside it.
+///
+/// TODO(text beside a drawing in a cell): it goes below the drawing here too.
+fn generate_cell_wrapped_drawing(
+    out: &mut String,
+    frame: &TextFrame,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let [Block::DrawingGroup(drawing)] = frame.content.as_slice() else {
+        return Ok(());
+    };
+    let is_in_text: bool = frame.horizontal_anchor == FrameAnchor::Text;
+    let offset_x: f64 = match ctx.available_measure_pt.filter(|_| is_in_text) {
+        Some(room) => frame.x.min(room - frame.width).max(0.0),
+        None => frame.x,
+    };
+    let drawing = DrawingGroup {
+        anchor: Some(DrawingGroupAnchor {
+            offset_x,
+            offset_y: frame.y,
+            horizontal_anchor: frame.horizontal_anchor,
+            vertical_anchor: frame.vertical_anchor,
+            horizontal_align: frame.horizontal_align,
+            vertical_align: None,
+            wrap_mode: WrapMode::InFront,
+        }),
+        ..(**drawing).clone()
+    };
+    generate_drawing_group(out, &drawing, ctx)?;
+    let _ = writeln!(
+        out,
+        "#block(height: {}pt, above: 0pt, below: 0pt)",
+        format_f64((frame.y + frame.height).max(0.0))
+    );
+    Ok(())
 }
 
 fn generate_cell_floating_images(

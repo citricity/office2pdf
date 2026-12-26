@@ -57,6 +57,61 @@ impl WordArt {
     }
 }
 
+/// A text box that WordArt stands in: its size, and how far inside it text
+/// starts at the left, the top and the right.
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct ArtHost {
+    pub(in super::super) size: (f64, f64),
+    pub(in super::super) insets: [f64; 3],
+}
+
+impl WordArt {
+    /// The VML text box with this `style`, drawn as this WordArt alone. It is
+    /// `down` the text of the box, on a line aligned as given.
+    pub(in super::super) fn in_vml_text_box(
+        &self,
+        style: &str,
+        align: Option<FrameAlign>,
+        down: f64,
+    ) -> Option<WordArt> {
+        if is_hidden(style) {
+            return None;
+        }
+        // TODO(v:textbox/@inset in headers): Word's defaults stand in for it.
+        let host = ArtHost {
+            size: size_of(style)?,
+            insets: [7.2, 3.6, 7.2],
+        };
+        Some(anchored(self.in_host(host, align, down), style, None))
+    }
+
+    /// The drawing of a text box that shows nothing but this WordArt.
+    pub(in super::super) fn in_host(
+        &self,
+        host: ArtHost,
+        align: Option<FrameAlign>,
+        down: f64,
+    ) -> DrawingGroup {
+        let (width, height) = host.size;
+        let [left, top, right] = host.insets;
+        let free: f64 = (width - left - right - self.drawing.width).max(0.0);
+        let share: f64 = match align {
+            None | Some(FrameAlign::Start) => 0.0,
+            Some(FrameAlign::Center) => 0.5,
+            Some(FrameAlign::End) => 1.0,
+        };
+        let own = |of: fn(&DrawingGroupAnchor) -> f64| self.drawing.anchor.as_ref().map(of);
+        let x: f64 = left + own(|anchor| anchor.offset_x).unwrap_or(free * share);
+        let y: f64 = top + down + own(|anchor| anchor.offset_y).unwrap_or_default();
+        let mut elements: Vec<FixedElement> = self.drawing.elements.clone();
+        for element in &mut elements {
+            element.x += x;
+            element.y += y;
+        }
+        unanchored(width, height, elements)
+    }
+}
+
 impl PartialEq for WordArt {
     fn eq(&self, other: &Self) -> bool {
         // Only scans with none are compared, in tests.

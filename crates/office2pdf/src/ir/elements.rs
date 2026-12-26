@@ -189,7 +189,7 @@ pub enum Block {
     /// A Word table positioned by `w:tblpPr`, outside the document's text flow.
     FloatingTable(Box<FloatingTable>),
     /// Body paragraphs Word lifts out of the text flow into a `w:framePr`
-    /// frame.
+    /// frame, or WordArt that text keeps clear of.
     TextFrame(Box<TextFrame>),
     Image(ImageData),
     /// Consecutive inline images from one flow paragraph.
@@ -197,7 +197,8 @@ pub enum Block {
     FloatingImage(FloatingImage),
     FloatingTextBox(FloatingTextBox),
     FloatingShape(FloatingShape),
-    /// Cached DrawingML artwork that occupies one document-flow frame.
+    /// Cached DrawingML artwork or old-style WordArt, in the document's flow
+    /// or, with an anchor, outside it.
     DrawingGroup(Box<DrawingGroup>),
     List(List),
     MathEquation(MathEquation),
@@ -2456,6 +2457,9 @@ pub struct FloatingShape {
 /// table on its page starts below. A paragraph group or table in a frame at
 /// a fixed place on its page that keeps text off its sides (`text_below`) is
 /// drawn there, and the body text that meets it starts below it.
+///
+/// WordArt anchored to a paragraph that text keeps clear of is a frame too, with
+/// a single [`Block::DrawingGroup`] in it.
 #[derive(Debug, Clone)]
 pub struct TextFrame {
     pub content: Vec<Block>,

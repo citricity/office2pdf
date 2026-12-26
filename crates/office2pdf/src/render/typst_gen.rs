@@ -11,18 +11,19 @@ use crate::error::ConvertError;
 use crate::ir::{
     Alignment, ArrowHead, AxisTickMark, BarBandLayout, BaselineShiftEm, Block, BorderLineStyle,
     BorderSide, BreakClear, CellBorder, CellVerticalAlign, Chart, ChartGrouping, ChartType, Color,
-    ColumnLayout, Document, FixedElement, FixedElementKind, FixedPage, FloatingImage,
-    FloatingImageVerticalAnchor, FloatingShape, FloatingTable, FloatingTextBox, FlowPage,
-    FrameAnchor, GradientFill, HFInline, HeaderFooter, HeaderFooterFrame, HeaderFooterShapeContent,
-    HorizontalRule, HorizontalRulePaint, HorizontalRuleWidth, IconShading, ImageCrop, ImageData,
-    ImageFormat, ImageParagraphIndent, ImageParagraphSpacing, InlineTextBox, Insets,
-    LegendPosition, LineBox, LineCap, LineJoin, LineSpacing, LinkArea, LinkTarget, List, ListKind,
-    Margins, MathEquation, Metadata, PAGE_NUMBER_FIELD_CHAR, Page, PageNumberFormat, PageSize,
-    PairKerning, PaperMap, Paragraph, ParagraphStyle, PatternFill, PatternPreset,
-    PositionedTabAlignment, PositionedTabRelativeTo, Run, Shadow, Shape, ShapeKind, SheetPage,
-    SmartArt, SparklineInfo, SparklineKind, TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader,
-    TabStop, Table, TableBorderPaintModel, TableCell, TableOfContents, TableRow, TextBoxData,
-    TextBoxVerticalAlign, TextDirection, TextFrame, TextStyle, VerticalTextAlign, WrapMode,
+    ColumnLayout, Document, DrawingGroup, DrawingGroupAnchor, FixedElement, FixedElementKind,
+    FixedPage, FloatingImage, FloatingImageVerticalAnchor, FloatingShape, FloatingTable,
+    FloatingTextBox, FlowPage, FrameAlign, FrameAnchor, GradientFill, HFInline, HeaderFooter,
+    HeaderFooterFrame, HeaderFooterShapeContent, HorizontalRule, HorizontalRulePaint,
+    HorizontalRuleWidth, IconShading, ImageCrop, ImageData, ImageFormat, ImageParagraphIndent,
+    ImageParagraphSpacing, InlineTextBox, Insets, LegendPosition, LineBox, LineCap, LineJoin,
+    LineSpacing, LinkArea, LinkTarget, List, ListKind, Margins, MathEquation, Metadata,
+    PAGE_NUMBER_FIELD_CHAR, Page, PageNumberFormat, PageSize, PairKerning, PaperMap, Paragraph,
+    ParagraphStyle, PatternFill, PatternPreset, PositionedTabAlignment, PositionedTabRelativeTo,
+    Run, Shadow, Shape, ShapeKind, SheetPage, SmartArt, SparklineInfo, SparklineKind,
+    TOTAL_PAGES_FIELD_CHAR, TabAlignment, TabLeader, TabStop, Table, TableBorderPaintModel,
+    TableCell, TableOfContents, TableRow, TextBoxData, TextBoxVerticalAlign, TextDirection,
+    TextFrame, TextStyle, VerticalTextAlign, WrapMode,
 };
 
 use self::diagrams::{
@@ -490,6 +491,9 @@ struct GenCtx {
     /// it, when there is one (issues #2231, #2236). A top-margin frame box
     /// hangs from no flow block, so it never has one.
     flow_anchor_gap_pt: Option<f64>,
+    /// How far below the place its anchored drawings hang from a paragraph
+    /// starts (see [`write_anchored_drawings`]).
+    anchored_drawing_rise_pt: f64,
     /// The text area the previous flow section's floats wrapped in, which a
     /// continuous section in the same area keeps in force.
     carried_float_text_area_pt: Option<(f64, f64)>,
@@ -589,6 +593,7 @@ impl GenCtx {
             float_wrap_pending: false,
             float_wrap_clear: None,
             flow_anchor_gap_pt: None,
+            anchored_drawing_rise_pt: 0.0,
             carried_float_text_area_pt: None,
             clears_top_margin_frame_boxes: false,
             top_margin_frame_box_follows: false,
@@ -1345,8 +1350,12 @@ fn generate_flow_page(
     // space instead, and drop the block's own `above` so it is not counted
     // twice. Word also suppresses spacing for a separate paragraph after a
     // break; continuation fragments preserve the source paragraph's before-gap.
+    let leading_drawings: usize = section_content
+        .iter()
+        .take_while(|block| is_anchored_drawing(block))
+        .count();
     let leading_gap: Option<f64> = if ctx.at_document_start && page.columns.is_none() {
-        match section_content.first() {
+        match section_content.get(leading_drawings) {
             Some(Block::Paragraph(paragraph)) => {
                 paragraph.style.space_before.filter(|gap| *gap > 0.0)
             }
@@ -1356,7 +1365,22 @@ fn generate_flow_page(
         None
     };
 
-    if let Some(gap) = leading_gap {
+    if let Some(gap) = leading_gap.filter(|_| section_content.iter().any(is_anchored_drawing)) {
+        let Some(Block::Paragraph(first)) = section_content.get_mut(leading_drawings) else {
+            unreachable!("leading_gap is only set for a leading paragraph")
+        };
+        first.style.space_before = None;
+        ctx.flow_body_is_breakable = true;
+        generate_blocks_with_layout_space_before(
+            out,
+            &section_content,
+            ctx,
+            Some((leading_drawings, gap)),
+            false,
+            false,
+            false,
+        )?;
+    } else if let Some(gap) = leading_gap {
         let Some(Block::Paragraph(first)) = section_content.first() else {
             unreachable!("leading_gap is only set for a leading paragraph")
         };
@@ -1510,7 +1534,8 @@ fn suppress_typst_spacing_at_continuous_section_start(content: &mut [Block]) {
 /// their gap at a page top as well; no Word reference shows what they keep.
 fn keep_opening_space_before_at_page_top(content: &mut [Block]) {
     let Some(first) = content
-        .first_mut()
+        .iter_mut()
+        .find(|block| !is_anchored_drawing(block))
         .filter(|block| block_has_paragraph_content(block))
     else {
         return;
@@ -1838,6 +1863,22 @@ fn is_layout_break(block: &Block) -> bool {
     matches!(block, Block::PageBreak | Block::ColumnBreak)
 }
 
+/// Whether `block` is a drawing hung from the paragraph after it, WordArt
+/// above all. That paragraph is still the neighbour of the one before.
+fn is_anchored_drawing(block: &Block) -> bool {
+    match block {
+        Block::DrawingGroup(drawing) => drawing.anchor.is_some(),
+        Block::TextFrame(frame) => {
+            matches!(frame.content.as_slice(), [Block::DrawingGroup(_)])
+        }
+        _ => false,
+    }
+}
+
+fn stands_outside_the_flow(block: &Block) -> bool {
+    is_layout_break(block) || is_anchored_drawing(block)
+}
+
 fn paragraph_borders_join_across_layout_boundary(
     previous_blocks: &[Block],
     next_blocks: &[Block],
@@ -1901,7 +1942,9 @@ fn generate_column_section_page(
             let mut cell_content: Vec<Block> =
                 segment.iter().map(|block| (*block).clone()).collect();
             if segment_index > 0
-                && let Some(first_block) = cell_content.first_mut()
+                && let Some(first_block) = cell_content
+                    .iter_mut()
+                    .find(|block| !is_anchored_drawing(block))
             {
                 let has_content_before_column_break: bool = segments[..segment_index]
                     .iter()
@@ -7938,14 +7981,28 @@ fn generate_blocks_with_layout_space_before(
     let mut index: usize = 0;
     let mut shared_border_frame_end: Option<usize> = None;
     let mut pending_after_shading_space_pt: f64 = 0.0;
+    let mut held_paragraph: Option<usize> = None;
     while index < blocks.len() {
         if index > 0 {
             out.push('\n');
         }
 
-        if let Some((space_index, space_before)) = layout_space_before
-            && index == space_index
+        let space_before_paragraph = |paragraph: usize| {
+            layout_space_before
+                .filter(|(space_index, _)| *space_index == paragraph)
+                .map(|(_, space_before)| space_before)
+        };
+        if held_paragraph.is_none()
+            && let Some(paragraph) = paragraph_of_anchored_drawings(blocks, index, ctx)
         {
+            let space_before: Option<f64> = space_before_paragraph(paragraph);
+            if let Some(space_before) = space_before {
+                write_explicit_vertical_space(out, space_before);
+            }
+            write_anchored_drawings(out, blocks, index..paragraph, space_before, ctx)?;
+            held_paragraph = Some(paragraph);
+            index = paragraph;
+        } else if let Some(space_before) = space_before_paragraph(index) {
             write_explicit_vertical_space(out, space_before);
         }
 
@@ -7997,13 +8054,19 @@ fn generate_blocks_with_layout_space_before(
         if !matches!(blocks[index], Block::TextFrame(_)) {
             ctx.frame_box_carry_text_bottom_pt = None;
         }
+        // The drawings of a paragraph come before it, so not between a break
+        // and what follows that.
+        let previous: Option<usize> = (0..index)
+            .rev()
+            .find(|previous| !is_anchored_drawing(&blocks[*previous]));
         let follows_column_break: bool =
-            index > 0 && matches!(blocks[index - 1], Block::ColumnBreak);
-        let follows_source_paragraph_page_break: bool = index > 0
-            && matches!(blocks[index - 1], Block::PageBreak)
+            previous.is_some_and(|index| matches!(blocks[index], Block::ColumnBreak));
+        let follows_source_paragraph_page_break: bool = previous
+            .is_some_and(|index| matches!(blocks[index], Block::PageBreak))
             && block_starts_after_layout_break(&blocks[index]);
-        let follows_initial_page_break: bool =
-            ctx.at_document_start && index == 1 && matches!(blocks.first(), Some(Block::PageBreak));
+        let follows_initial_page_break: bool = ctx.at_document_start
+            && previous == Some(0)
+            && matches!(blocks.first(), Some(Block::PageBreak));
         let empty_paragraph_page_break_shading_space_pt: Option<f64> =
             if is_empty_paragraph_block(&block)
                 && !block_starts_after_layout_break(&block)
@@ -8028,7 +8091,8 @@ fn generate_blocks_with_layout_space_before(
         {
             let has_content_before_layout_break: bool = (follows_column_break
                 || follows_source_paragraph_page_break)
-                && blocks[..index - 1].iter().any(block_has_paragraph_content);
+                && previous
+                    .is_some_and(|index| blocks[..index].iter().any(block_has_paragraph_content));
             generate_block_after_layout_break(out, &block, has_content_before_layout_break, ctx)?;
         } else {
             generate_block(out, &block, ctx)?;
@@ -8044,6 +8108,10 @@ fn generate_blocks_with_layout_space_before(
         {
             write_paragraph_after_spacing_shading_block(out, style, space_after_pt);
         }
+        if held_paragraph == Some(index) {
+            out.push_str("\n]\n");
+            held_paragraph = None;
+        }
         if shared_border_frame_end == Some(index + 1) {
             out.push_str("\n]\n");
             shared_border_frame_end = None;
@@ -8052,6 +8120,62 @@ fn generate_blocks_with_layout_space_before(
     }
 
     Ok(())
+}
+
+/// The paragraph the anchored drawings from `index` on hang from, where the two
+/// can be kept in one block.
+///
+/// TODO(drawings of a list item, or of the first of paragraphs in one border):
+/// they are placed on their own, and stay behind when the item or paragraph
+/// goes to the next page.
+fn paragraph_of_anchored_drawings(blocks: &[Block], index: usize, ctx: &GenCtx) -> Option<usize> {
+    if !is_anchored_drawing(&blocks[index]) || ctx.preserve_page_after_spacing {
+        return None;
+    }
+    let paragraph: usize =
+        (index..blocks.len()).find(|index| !is_anchored_drawing(&blocks[*index]))?;
+    let opens_border_frame: bool =
+        paragraph_border_group_bounds(blocks, paragraph).is_some_and(|(start, _)| start >= index);
+    (matches!(blocks[paragraph], Block::Paragraph(_) | Block::Caption(_)) && !opens_border_frame)
+        .then_some(paragraph)
+}
+
+/// Open a block for a paragraph and draw what is anchored to it at its top, so
+/// that both go to the next page together. The block stands off its neighbours
+/// as the paragraph would.
+///
+/// Word hangs a drawing from the end of the gap after the paragraph before. The
+/// larger gap before its own paragraph, or `space_before` written already,
+/// moves only the text.
+fn write_anchored_drawings(
+    out: &mut String,
+    blocks: &[Block],
+    drawings: std::ops::Range<usize>,
+    space_before: Option<f64>,
+    ctx: &mut GenCtx,
+) -> Result<(), ConvertError> {
+    let (before, after): (f64, f64) =
+        section_alignment::paragraph_edge_spacing(&blocks[drawings.end]).unwrap_or_default();
+    let gap_before: Option<f64> = (0..drawings.start)
+        .rev()
+        .map(|index| &blocks[index])
+        .find(|block| !section_alignment::leaves_flow_gap_unchanged(block))
+        .filter(|block| !is_layout_break(block))
+        .map(|block| section_alignment::paragraph_edge_spacing(block).map_or(0.0, |gaps| gaps.1));
+    let _ = writeln!(
+        out,
+        "#block(width: 100%, above: {}pt, below: {}pt)[",
+        format_f64(before),
+        format_f64(after)
+    );
+    let rise: f64 =
+        space_before.unwrap_or_else(|| gap_before.map_or(0.0, |gap| (before - gap).max(0.0)));
+    let enclosing: f64 = std::mem::replace(&mut ctx.anchored_drawing_rise_pt, rise);
+    let result: Result<(), ConvertError> = blocks[drawings]
+        .iter()
+        .try_for_each(|block| generate_block(out, block, ctx));
+    ctx.anchored_drawing_rise_pt = enclosing;
+    result
 }
 
 /// The gap Typst lays after the flow block before the text-anchored text
@@ -8108,11 +8232,11 @@ fn take_joined_paragraph_after_shading_space(block: &mut Block) -> Option<f64> {
 fn previous_non_layout_block_index(blocks: &[Block], index: usize) -> Option<usize> {
     (0..index)
         .rev()
-        .find(|previous_index| !is_layout_break(&blocks[*previous_index]))
+        .find(|previous_index| !stands_outside_the_flow(&blocks[*previous_index]))
 }
 
 fn next_non_layout_block_index(blocks: &[Block], index: usize) -> Option<usize> {
-    (index + 1..blocks.len()).find(|next_index| !is_layout_break(&blocks[*next_index]))
+    (index + 1..blocks.len()).find(|next_index| !stands_outside_the_flow(&blocks[*next_index]))
 }
 
 /// Return the contiguous run of paragraph blocks with identical paragraph
@@ -8122,14 +8246,21 @@ fn paragraph_border_group_bounds(blocks: &[Block], index: usize) -> Option<(usiz
     paragraph_border_style(blocks.get(index)?)?
         .border
         .as_ref()?;
+    let joins = |from: usize, to: Option<usize>| {
+        to.filter(|to| paragraph_borders_match(&blocks[from], &blocks[*to]))
+    };
+    let neighbour = |mut indices: Box<dyn Iterator<Item = usize>>| {
+        indices.find(|index| !is_anchored_drawing(&blocks[*index]))
+    };
     let mut start: usize = index;
-    while start > 0 && paragraph_borders_match(&blocks[start - 1], &blocks[start]) {
-        start -= 1;
+    while let Some(previous) = joins(start, neighbour(Box::new((0..start).rev()))) {
+        start = previous;
     }
-    let mut end: usize = index + 1;
-    while end < blocks.len() && paragraph_borders_match(&blocks[end - 1], &blocks[end]) {
-        end += 1;
+    let mut last: usize = index;
+    while let Some(next) = joins(last, neighbour(Box::new(last + 1..blocks.len()))) {
+        last = next;
     }
+    let end: usize = last + 1;
     (end > start + 1 && blocks[start..end].iter().any(block_has_paragraph_content))
         .then_some((start, end))
 }
@@ -9376,11 +9507,18 @@ fn generate_text_frame(
         out.push_str("#v(0pt, weak: true)\n");
     }
     let vertical_space: f64 = frame.vertical_space;
+    let offset_y: f64 = frame.y + anchor_gap.unwrap_or(0.0) - vertical_space;
+    let rise: f64 = ctx.anchored_drawing_rise_pt;
+    let (context, offset_y): (&str, String) = if rise > 0.0 {
+        let margins = ctx.active_page_margins.unwrap_or_default();
+        ("context ", raised(offset_y, rise, &margins))
+    } else {
+        ("", format!("{}pt", format_f64(offset_y)))
+    };
     let _ = writeln!(
         out,
-        "#place(left, dx: {}pt, dy: {}pt)[",
-        format_f64(frame.x),
-        format_f64(frame.y + anchor_gap.unwrap_or(0.0) - vertical_space)
+        "#{context}place(left, dx: {}pt, dy: {offset_y})[",
+        format_f64(frame.x)
     );
     // The paragraphs after an exact frame start at its anchor, so once they
     // have advanced past its bottom edge none of them can meet it; an
@@ -9668,8 +9806,22 @@ fn generate_drawing_group(
     ctx: &mut GenCtx,
 ) -> Result<(), ConvertError> {
     if let Some(anchor) = &group.anchor {
+        // The text's own frame is as wide as whatever holds the text, so there
+        // the alignment is Typst's.
+        let text_align: Option<FrameAlign> = anchor
+            .horizontal_align
+            .filter(|_| anchor.horizontal_anchor == FrameAnchor::Text);
+        let (side, own_share): (&str, f64) = match text_align {
+            None | Some(FrameAlign::Start) => ("left", 0.0),
+            Some(FrameAlign::Center) => ("center", 0.5),
+            Some(FrameAlign::End) => ("right", 1.0),
+        };
         // Placed where the flow has got to, it takes no line of its own.
-        out.push_str("#place(left)[#box(width: 0pt, height: 0pt)[#context [\n");
+        let _ = writeln!(
+            out,
+            "#place({side})[#box(width: 0pt, height: 0pt)[#context ["
+        );
+        let rise: f64 = ctx.anchored_drawing_rise_pt;
         let margins = ctx.active_page_margins.unwrap_or_default();
         let page = ctx.active_page_size.unwrap_or_default();
         // Where the anchor's frame starts and how much of the page it has.
@@ -9691,7 +9843,9 @@ fn generate_drawing_group(
                 format_f64(origin + aligned_offset(align, room.max(0.0), Some(extent)))
             )
         };
-        let x = if anchor.horizontal_align.is_some() {
+        let x = if text_align.is_some() {
+            format!("{}pt", format_f64(-own_share * group.width))
+        } else if anchor.horizontal_align.is_some() {
             format!(
                 "{} - here().position().x",
                 aligned(x_origin, x_room, anchor.horizontal_align, group.width)
@@ -9709,6 +9863,8 @@ fn generate_drawing_group(
                 "{} - here().position().y",
                 aligned(y_origin, y_room, anchor.vertical_align, group.height)
             )
+        } else if anchor.vertical_anchor == FrameAnchor::Text && rise > 0.0 {
+            raised(anchor.offset_y, rise, &margins)
         } else if anchor.vertical_anchor == FrameAnchor::Text {
             format!("{}pt", format_f64(anchor.offset_y))
         } else {
@@ -9733,6 +9889,18 @@ fn generate_drawing_group(
         out.push_str("]\n]]]\n");
     }
     Ok(())
+}
+
+/// How far below its place in the flow something hangs that is anchored `rise`
+/// above it. At the top of a page there is no gap to hang above. Needs a
+/// context.
+fn raised(offset_y: f64, rise: f64, margins: &Margins) -> String {
+    format!(
+        "{}pt - if here().position().y > {}pt {{ {}pt }} else {{ 0pt }}",
+        format_f64(offset_y),
+        format_f64(margins.top + 0.5),
+        format_f64(rise)
+    )
 }
 
 /// A drawing group's own box, wherever it is put.

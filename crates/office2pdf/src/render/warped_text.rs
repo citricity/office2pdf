@@ -5,7 +5,8 @@
 //! pass: codegen lays the text out in a clipped box that opens with a
 //! [`WARP_MARKER`] metadata, and once Typst has shaped and wrapped it, the
 //! glyphs' outlines are drawn along the warp and the glyphs themselves turned
-//! clear.
+//! clear. Those of Word's old-style WordArt are stretched over their outlines,
+//! unless they run along a track.
 
 use typst::foundations::Value;
 use typst::introspection::{MetadataElem, Tag};
