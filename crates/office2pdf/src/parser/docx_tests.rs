@@ -1600,6 +1600,8 @@ mod story_picture_tests;
 mod text_frame_tests;
 #[path = "docx_tracked_paragraph_mark_tests.rs"]
 mod tracked_paragraph_mark_tests;
+#[path = "docx_wordart_tests.rs"]
+mod wordart_tests;
 
 #[test]
 fn issue_189_footer_preserves_inline_image_and_rtl_text() {

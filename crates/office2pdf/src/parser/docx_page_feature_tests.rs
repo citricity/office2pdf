@@ -1054,7 +1054,8 @@ fn paragraph_anchored_header_picture_tracks_paragraph_spacing() {
         .find_map(|shape| match &mut shape.content {
             crate::ir::HeaderFooterShapeContent::Table(table) => Some(table),
             crate::ir::HeaderFooterShapeContent::Shape(_)
-            | crate::ir::HeaderFooterShapeContent::Picture(_) => None,
+            | crate::ir::HeaderFooterShapeContent::Picture(_)
+            | crate::ir::HeaderFooterShapeContent::WordArt(_) => None,
         })
         .unwrap();
     let title_paragraph = header_table

@@ -2,7 +2,8 @@
 //!
 //! A warp is either a set of bands, each a top and a bottom line between which
 //! the text is stretched, or a set of tracks that the text runs along at its
-//! own size. The presets' guides are those of `presetTextWarpDefinitions`.
+//! own size. The presets' guides are those of `presetTextWarpDefinitions`,
+//! but for the two of old-style (VML) WordArt that are unlike any of them.
 
 use std::f64::consts::{PI, TAU};
 
@@ -473,6 +474,9 @@ pub(super) fn warp_outline(
             let y: f64 = h * adjust(40_000.0, 0.0, 50_000.0);
             one(bow(y, y / 2.0), flat(h))
         }
+        // VML's own reach the edge of the shape, whatever they are set to.
+        "vmlInflateTop" => one(bow(h * adjust(31_917.0, 0.0, 50_000.0), 0.0), flat(h)),
+        "vmlInflateBottom" => one(flat(0.0), bow(h * adjust(68_083.0, 50_000.0, 100_000.0), h)),
         "textDeflateTop" => {
             let y: f64 = h * adjust(50_000.0, 0.0, 93_750.0);
             one(bow(0.0, y), flat(h))
@@ -533,7 +537,7 @@ pub(super) fn warp_outline(
 }
 
 /// Whether [`warp_outline`] knows `preset`.
-pub(super) fn is_known_warp(preset: &str) -> bool {
+pub(crate) fn is_known_warp(preset: &str) -> bool {
     warp_outline(preset, &[], (1.0, 1.0)).is_some()
 }
 

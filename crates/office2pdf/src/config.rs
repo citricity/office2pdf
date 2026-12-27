@@ -569,9 +569,9 @@ pub struct ConvertOptions {
     /// or as a wireframe, which is not printed with or without this option.
     /// Effects of filled shapes and of pictures stay.
     ///
-    /// DOCX and XLSX files print no text effects in the first place, but the
-    /// warnings are given for them too. Defaults to `false`: PowerPoint exports
-    /// the effects.
+    /// In DOCX files only old-style WordArt and watermarks (`v:textpath`) print
+    /// effects, and in XLSX files no text does, but the warnings are given for
+    /// both too. Defaults to `false`: PowerPoint and Word export the effects.
     pub disable_text_effects: bool,
     /// Print the glows and soft shadows of a PPTX in the colours the file
     /// states. Defaults to `false`: PowerPoint for Windows writes them to its

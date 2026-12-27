@@ -117,6 +117,8 @@ impl SmartArtContext {
                                         offset_y: 0.0,
                                         horizontal_anchor: FrameAnchor::Text,
                                         vertical_anchor: FrameAnchor::Text,
+                                        horizontal_align: None,
+                                        vertical_align: None,
                                         wrap_mode: WrapMode::None,
                                     })
                                 }
