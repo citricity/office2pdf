@@ -552,3 +552,55 @@ fn a_pyramids_levels_have_the_sides_of_one_triangle() {
         [100_000, 100_000]
     );
 }
+
+/// A gap that states its own size gives way with the boxes it is between.
+#[test]
+fn a_line_scales_its_fixed_gaps_as_well() {
+    let layout = boxes(
+        "<dgm:alg type=\"lin\"/>",
+        "<dgm:constr type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\"/>\
+         <dgm:constr type=\"h\" for=\"ch\" forName=\"node\" refType=\"h\"/>\
+         <dgm:constr type=\"w\" for=\"ch\" forName=\"space\" val=\"50\"/>",
+        SPACE,
+    );
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    // Three boxes of 100 mm and two gaps of 50 mm share the 100 mm.
+    for (index, shape) in drawn.iter().enumerate() {
+        assert_at(shape, [index as f64 * 37.5, 0.0, 25.0, 50.0]);
+    }
+}
+
+/// A shape whose margins are a share of its height grows until its text fits
+/// between them, and the font stays as large as the column has room for.
+#[test]
+fn a_shape_grows_for_its_text_and_its_margins() {
+    let margins: String = ["tMarg", "bMarg"]
+        .map(|kind| {
+            format!(
+                "<dgm:constr type=\"{kind}\" for=\"ch\" forName=\"node\" refType=\"h\" \
+                 refFor=\"ch\" refForName=\"node\" fact=\"0.6\"/>"
+            )
+        })
+        .concat();
+    let layout = boxes(
+        "<dgm:alg type=\"lin\"><dgm:param type=\"linDir\" val=\"fromT\"/></dgm:alg>",
+        &format!(
+            "<dgm:constr type=\"w\" for=\"ch\" forName=\"node\" refType=\"w\"/>\
+             <dgm:constr type=\"primFontSz\" for=\"ch\" forName=\"node\" op=\"equ\" val=\"30\"/>\
+             <dgm:constr type=\"h\" for=\"ch\" forName=\"node\" refType=\"primFontSz\" \
+             refFor=\"ch\" refForName=\"node\" fact=\"0.1\"/>{margins}"
+        ),
+        "",
+    )
+    .replace(
+        "<dgm:rule type=\"primFontSz\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>\
+         </dgm:layoutNode></dgm:forEach>",
+        "<dgm:rule type=\"h\" val=\"INF\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>\
+         </dgm:layoutNode></dgm:forEach><dgm:ruleLst><dgm:rule type=\"primFontSz\" for=\"ch\" \
+         forName=\"node\" val=\"5\" fact=\"NaN\" max=\"NaN\"/></dgm:ruleLst>",
+    );
+    assert!(layout.contains("INF"));
+    let drawn = shapes(&draw(&data(&THREE, "", ""), &layout, None).unwrap());
+    let font: f64 = drawn[0].font.unwrap();
+    assert!(font > 20.0, "{drawn:?}");
+}

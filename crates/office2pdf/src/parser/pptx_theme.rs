@@ -1,3 +1,4 @@
+use super::compound_line::{CompoundLine, compound_line};
 use super::*;
 use crate::ir::{Effects, GradientFill, GradientStop, LinearAxis, PairKerning};
 use crate::parser::xml_util::OOXML_XML_VERSION;
@@ -29,6 +30,9 @@ pub(super) struct ThemeData {
     /// Raw XML of each `<a:fmtScheme>/<a:effectStyleLst>/<a:effectStyle>`
     /// entry, for `<a:effectRef idx="N">` resolution.
     pub(super) effect_styles: Vec<String>,
+    /// Whether soft shadows and glows print with red and blue exchanged, as
+    /// PowerPoint's PDFs have them.
+    pub(super) swaps_effect_colors: bool,
 }
 
 /// Effective scheme-color aliases for a slide part.
@@ -317,6 +321,7 @@ pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let trimmed = |face: String| face.trim().to_owned();
     let line_entries: Vec<String> = extract_style_list_entries(xml, b"lnStyleLst");
     ThemeData {
+        swaps_effect_colors: false,
         part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
@@ -347,6 +352,8 @@ pub(crate) struct ThemeLineStyle {
     /// and a shape taking such an entry through `<a:lnRef idx>` rounds its ends
     /// without naming a cap of its own (issue #1682).
     pub(crate) cap: Option<LineCap>,
+    /// The strokes it is drawn as, where the entry says.
+    pub(crate) compound: Option<CompoundLine>,
     /// The entry states no fill of any kind, as LibreOffice writes them: a
     /// line that takes it is not drawn, whatever colour its reference holds.
     pub(crate) unpainted: bool,
@@ -372,6 +379,7 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                             width_emu: line_width_attr(e),
                             join: None,
                             cap: crate::parser::drawingml::line_cap(e),
+                            compound: compound_line(e),
                             unpainted: true,
                         });
                     }
@@ -389,6 +397,7 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                     width_emu: line_width_attr(e),
                     join: None,
                     cap: crate::parser::drawingml::line_cap(e),
+                    compound: compound_line(e),
                     unpainted: true,
                 }),
                 name if depth == 1 => {
@@ -825,6 +834,11 @@ fn printed_gradient(
     }
 }
 
+/// Whether a fill keeps to the page when its shape is turned or flipped.
+pub(super) fn keeps_to_page(fill: &BytesStart<'_>) -> bool {
+    get_attr_str(fill, b"rotWithShape").is_some_and(|value| value == "0" || value == "false")
+}
+
 /// Parse gradient fill from a `<p:bg>` element within a slide/layout/master XML.
 pub(super) fn parse_background_gradient(
     xml: &str,
@@ -851,7 +865,10 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => in_bg = true,
                     b"bgPr" if in_bg => in_bg_pr = true,
-                    b"gradFill" if in_bg_pr => in_grad_fill = true,
+                    b"gradFill" if in_bg_pr => {
+                        in_grad_fill = true;
+                        axis.keeps_to_page = keeps_to_page(e);
+                    }
                     b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"gsLst" if in_grad_fill => in_gs_lst = true,
                     b"gs" if in_gs_lst => {

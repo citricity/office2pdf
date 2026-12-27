@@ -158,7 +158,7 @@ struct Label<'a> {
 impl Label<'_> {
     /// The height of the lines after the first.
     fn lower_lines_pt(&self) -> f64 {
-        self.drawn.lines.len().saturating_sub(1) as f64 * self.drawn.face.line
+        self.drawn.lower_lines_pt()
     }
 }
 
@@ -224,8 +224,16 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let disc: Disc = match chart.axis_details.pie_view {
         Some(view) => tilted_disc(view.elevation_deg, &area, share / (1.0 + series_explosion)),
         None => {
-            let radius: f64 =
-                area.w.min(area.h).max(MIN_PLOT_PT) / 2.0 * share / (1.0 + series_explosion);
+            let side: f64 = area.w.min(area.h).max(MIN_PLOT_PT);
+            // On a slide labels outside take an eighth of the room before its
+            // margin.
+            let side: f64 = if share < 1.0 && chart.axis_details.on_slide {
+                (OUTSIDE_LABEL_ROOM * (side + 2.0 * PLOT_INSET_PT) - 2.0 * PLOT_INSET_PT)
+                    .max(MIN_PLOT_PT.min(side))
+            } else {
+                side * share
+            };
+            let radius: f64 = side / 2.0 / (1.0 + series_explosion);
             Disc {
                 rx: radius,
                 ry: radius,
@@ -293,7 +301,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     for ((slice, centre), label) in slices.iter().zip(&centres).zip(&labels) {
         if let Some(label) = label {
-            write_label(out, series, slice, (*centre, frame), disc, label);
+            let on_slide: bool = chart.axis_details.on_slide;
+            write_label(out, series, slice, (*centre, frame), disc, label, on_slide);
         }
     }
     title.write(out, chart, frame);
@@ -509,14 +518,30 @@ fn generate_of_pie(
     for (slice, label) in first.iter().zip(&first_labels) {
         if let Some(label) = label {
             let place = (centre, frame);
-            write_label(out, posed_series, slice, place, disc_of(radius), label);
+            write_label(
+                out,
+                posed_series,
+                slice,
+                place,
+                disc_of(radius),
+                label,
+                chart.axis_details.on_slide,
+            );
         }
     }
     for ((slice, step), label) in second.iter().zip(&steps).zip(&second_labels) {
         let Some(label) = label else { continue };
         if !bar {
             let place = (second_centre, frame);
-            write_label(out, posed_series, slice, place, second_disc, label);
+            write_label(
+                out,
+                posed_series,
+                slice,
+                place,
+                second_disc,
+                label,
+                chart.axis_details.on_slide,
+            );
             continue;
         }
         let x: f64 = match label.placement {
@@ -688,10 +713,16 @@ fn write_slice_walls(
 
 /// The share of the pie labels outside it leave.
 const OUTSIDE_LABEL_SHARE: f64 = 0.86;
-/// From the pie's edge to the box of a label outside it, and to that of one
-/// inside.
+/// The same of a flat pie on a slide, before the margin round the plot is
+/// taken off: measured at four sizes.
+const OUTSIDE_LABEL_ROOM: f64 = 0.875;
+/// From the pie's edge to the box of a label outside it, across and up the
+/// page: fixed in a workbook, and shares of the pie's radius on a slide.
 const OUTSIDE_LABEL_SIDE_GAP_PT: f64 = 6.1;
 const OUTSIDE_LABEL_END_GAP_PT: f64 = 4.9;
+const OUTSIDE_LABEL_SIDE_GAP: f64 = 0.05;
+const OUTSIDE_LABEL_END_GAP: f64 = 0.04;
+/// From the pie's edge to the box of a label inside it.
 const INSIDE_LABEL_GAP_PT: f64 = 3.6;
 /// How far a label outside may reach into the pie before it is moved aside.
 const OUTSIDE_LABEL_OVERLAP_PT: f64 = 4.0;
@@ -751,7 +782,7 @@ fn label<'a>(
     frame: (f64, f64),
 ) -> Option<Label<'a>> {
     let percent: Option<f64> = percents.get(slice.index).copied();
-    let text: String = data_label_text_sharing(chart, series, slice.index, total, percent)?;
+    let text: LabelText = data_label_text_sharing(chart, series, slice.index, total, percent)?;
     let drawn = labels::PointLabel::new(chart, series, slice.index, &text, frame);
     let labels: &crate::ir::DataLabels = &series.data_labels;
     let (wider, higher): (f64, f64) = drawn.spread();
@@ -871,6 +902,7 @@ fn write_label(
     (centre, frame): ((f64, f64), (f64, f64)),
     disc: Disc,
     label: &Label,
+    slide: bool,
 ) {
     let (ux, uy): (f64, f64) = (slice.middle().cos(), slice.middle().sin());
     let middle: f64 = (1.0 + disc.hole) / 2.0;
@@ -880,19 +912,38 @@ fn write_label(
         + INSIDE_LABEL_GAP_PT;
     let inside: (f64, f64) = ((disc.rx - reach) * ux, (disc.ry - reach) * uy);
     // An outside one stands beside it, or above or under it near the poles.
-    let outside: (f64, f64) = (
-        (disc.rx + OUTSIDE_LABEL_SIDE_GAP_PT) * ux + label.half_w * (3.2 * ux).clamp(-1.0, 1.0),
-        (disc.ry + OUTSIDE_LABEL_END_GAP_PT) * uy
-            + label.half_h * uy
-            + if uy > 0.0 { disc.depth } else { 0.0 },
-    );
+    let depth: f64 = if uy > 0.0 { disc.depth } else { 0.0 };
+    let outside: (f64, f64) = if slide {
+        (
+            disc.rx * (1.0 + OUTSIDE_LABEL_SIDE_GAP) * ux
+                + label.half_w * (3.0 * ux / uy.abs().max(1e-6)).clamp(-1.0, 1.0),
+            disc.ry * (1.0 + OUTSIDE_LABEL_END_GAP) * uy
+                + label.half_h * (uy / ux.abs().max(1e-6)).clamp(-1.0, 1.0)
+                + depth,
+        )
+    } else {
+        (
+            (disc.rx + OUTSIDE_LABEL_SIDE_GAP_PT) * ux + label.half_w * (3.2 * ux).clamp(-1.0, 1.0),
+            (disc.ry + OUTSIDE_LABEL_END_GAP_PT + label.half_h) * uy + depth,
+        )
+    };
     let (dx, dy): (f64, f64) = match label.placement {
         _ if disc.hole > 0.0 => at_middle,
         Placement::Center => at_middle,
         Placement::InsideEnd => inside,
         Placement::Outside => outside,
         Placement::BestFit if fits_in_slice(slice, disc, label) => {
-            best_fit_inside(slice, disc, label).unwrap_or(outside)
+            // PowerPoint keeps the label on the slice's middle.
+            let on_slide = || {
+                let half: (f64, f64) = (label.half_w, label.half_h);
+                let reach: f64 = reach_inside(disc, slice.middle(), half, 0.0)?;
+                Some((reach * ux, reach * uy))
+            };
+            if slide {
+                on_slide().unwrap_or(outside)
+            } else {
+                best_fit_inside(slice, disc, label).unwrap_or(outside)
+            }
         }
         Placement::BestFit => outside,
     };

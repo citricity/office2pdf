@@ -1,8 +1,8 @@
 //! Glyphs painted with a gradient or an outline, as PowerPoint paints them.
 //!
 //! PowerPoint runs a text gradient over each line's share of the run: from the
-//! first glyph's left to the last one's right, and from the font's ascent to
-//! its descent. Typst can only relate a text gradient to the container, so once
+//! first glyph's left to the last one's right, and over the 1.2em line that it
+//! gives the font, whatever the spacing of the lines. Typst can only relate a text gradient to the container, so once
 //! the lines are known each share is put into a container of its own size.
 
 use std::fmt::Write as _;
@@ -11,6 +11,7 @@ use typst::layout::{Abs, Frame, FrameItem, Point, Size};
 use typst::visualize::{Geometry, Gradient, Paint};
 use typst_layout::Page;
 
+use super::pptx_text_layout::line_shares;
 use super::shapes::write_gradient_fill;
 use super::{format_f64, rgb, rgb_with_alpha};
 use crate::ir::{GlyphFill, GradientFill, TextStyle};
@@ -146,12 +147,9 @@ fn fit_frame(frame: &mut Frame) {
         if let FrameItem::Text(text) = item
             && let Some(gradient) = text_gradient(item)
         {
-            let metrics = text.font.metrics();
-            let min = Point::new(position.x, position.y - metrics.ascender.at(text.size));
-            let max = Point::new(
-                position.x + text.width(),
-                position.y - metrics.descender.at(text.size),
-            );
+            let (above, below) = line_shares(&text.font.info().family);
+            let min = Point::new(position.x, position.y - text.size * above);
+            let max = Point::new(position.x + text.width(), position.y + text.size * below);
             match shares.last_mut() {
                 Some(share) if share.covers(gradient, position.y) => {
                     share.min = share.min.min(min);

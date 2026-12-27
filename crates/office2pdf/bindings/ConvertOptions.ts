@@ -96,6 +96,13 @@ shrink_overflowing_text: boolean,
  */
 straighten_wordart: boolean, 
 /**
+ * Print the glows and soft shadows of a PPTX in the colours the file
+ * states. Defaults to `false`: PowerPoint for Windows writes them to its
+ * PDF with red and blue exchanged, so an orange glow prints blue. Greys
+ * are the same either way.
+ */
+true_effect_colors: boolean, 
+/**
  * What the date fields of a PPTX slide print. Defaults to the moment of
  * the conversion, as PowerPoint's PDF export does; see [`SlideDate`].
  */

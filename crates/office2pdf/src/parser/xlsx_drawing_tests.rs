@@ -769,12 +769,14 @@ fn a_shape_without_its_own_fill_takes_the_style_fill_and_line() {
     let xml = default_style_rectangle("");
     let theme_lines = [
         crate::parser::pptx::ThemeLineStyle {
+            compound: None,
             width_emu: 9_525,
             join: None,
             cap: None,
             unpainted: false,
         },
         crate::parser::pptx::ThemeLineStyle {
+            compound: None,
             width_emu: 25_400,
             join: None,
             cap: None,

@@ -118,3 +118,33 @@ fn a_large_fill_shared_by_very_many_shapes_is_not_copied_for_all() {
         .expect("the deck parses");
     assert!(started.elapsed().as_secs() < 60);
 }
+
+#[test]
+fn compound_lines_and_turned_fills_of_odd_sizes_compile() {
+    let clear = "<a:noFill/>";
+    let gradient = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="99999999999" scaled="1"/></a:gradFill>"#;
+    let pattern =
+        r#"<a:pattFill prst="pct20"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr></a:pattFill>"#;
+    let mut shapes = String::new();
+    for (width, height) in [
+        (0i64, 0i64),
+        (0, 90_000),
+        (1, 1),
+        (900_000, 1),
+        (9_000_000_000, 9),
+    ] {
+        for fill in [clear, gradient, pattern] {
+            for (preset, line) in [
+                ("rect", 1i64),
+                ("star5", 20_116_800),
+                ("roundRect", 99_999_999_999),
+            ] {
+                shapes += &format!(
+                    r#"<p:sp><p:nvSpPr><p:cNvPr id="3" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="1234567" flipH="1"><a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/></a:xfrm><a:prstGeom prst="{preset}"><a:avLst><a:gd name="adj" fmla="val 99999999"/></a:avLst></a:prstGeom>{fill}<a:ln w="{line}" cmpd="tri"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:prstDash val="solid"/></a:ln></p:spPr></p:sp>"#
+                );
+            }
+        }
+    }
+    let words = text_shape("", "<a:bodyPr/>", "<a:p><a:r><a:t>Words</a:t></a:r></a:p>");
+    assert!(printed(&(shapes + &words)).contains("Words"));
+}

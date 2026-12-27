@@ -37,7 +37,12 @@ fn a_text_gradient_runs_over_each_line_of_its_run() {
     assert_eq!(after.len(), 2, "one share to a line");
     // The ramp of the longer line is longer, and neither is the block's.
     assert!(after[0].0 > after[1].0 * 1.5);
-    assert!(after.iter().all(|share| share.0 < 100.0 && share.1 < 40.0));
+    assert!(
+        after
+            .iter()
+            .all(|share| share.0 < 100.0 && (share.1 - 24.0).abs() < 0.1)
+    );
+    // Each spans the 1.2em line.
     for (before, after) in before.iter().zip(&after) {
         assert!((before.2.x - after.2.x).to_pt().abs() < 1e-6);
         assert!((before.2.y - after.2.y).to_pt().abs() < 1e-6);

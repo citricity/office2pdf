@@ -24,6 +24,7 @@ fn adding_months_keeps_the_day_or_takes_the_month_end() {
 fn series(values: &[f64]) -> ChartSeries {
     ChartSeries {
         style_look: None,
+        drawn: None,
         x_values: Vec::new(),
         bubble_sizes: Vec::new(),
         line_hidden: false,

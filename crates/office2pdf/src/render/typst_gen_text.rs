@@ -7708,13 +7708,14 @@ fn kerning_param(style: &TextStyle, kerning_text: KerningText<'_>) -> Option<Str
 /// present, because #864's failure is specifically a *substitute's* kern pairs
 /// riding on top of tracking the document sized for a different face: the
 /// stated threshold says what PowerPoint would do with the real font, and says
-/// nothing about the one we actually reach for.
+/// nothing about the one we actually reach for. On a slide, a substitute with
+/// the pairs of the very face, as Carlito has Calibri's, counts as that face.
 fn tracked_run_states_its_own_kerning(style: &TextStyle) -> bool {
     style.pair_kerning.is_some()
-        && style
-            .font_family
-            .as_deref()
-            .is_some_and(font_subst::is_primary_font_available)
+        && style.font_family.as_deref().is_some_and(|family| {
+            font_subst::is_primary_font_available(family)
+                || powerpoint_advance_grid_is_active() && font_subst::has_kerning_twin(family)
+        })
 }
 
 thread_local! {

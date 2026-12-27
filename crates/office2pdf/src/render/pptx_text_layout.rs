@@ -59,6 +59,12 @@ const DOT_PT: f64 = 0.12;
 /// The distance of tab stops a paragraph does not state.
 const DEFAULT_TAB_PT: f64 = 72.0;
 
+const MATHS_FAMILY: &str = "Cambria Math";
+
+fn is_maths_family(family: &str) -> bool {
+    family.trim().eq_ignore_ascii_case(MATHS_FAMILY)
+}
+
 pub(super) fn write_layout_function(out: &mut String) {
     out.push_str(LAYOUT_FUNCTION);
 }
@@ -215,7 +221,7 @@ impl<'a> Styles<'a> {
         let size = font_size(style);
         let _ = writeln!(
             self.source,
-            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, ru: none, rs: none),",
+            "(i: it => {{ let g = image(\"{path}\", height: {}pt); box(width: measure(g).width, height: 0pt, place(bottom + left, g)) }}, o: it => it, z: {}, a: 0, d: 0, t: 0, k: false, u: false, r: 0, b: 0, x: 0, c: false, e: false, w: 1, v: none, ru: none, rs: none),",
             number(size * MARKER_PICTURE_EM),
             number(size),
         );
@@ -232,13 +238,21 @@ impl<'a> Styles<'a> {
             .as_deref()
             .map(pptx_fonts::printed_family);
         let family = family.map(|family| match script {
-            Script::Latin => pptx_fonts::family_for_missing_glyphs(family, text).unwrap_or(family),
+            Script::Latin => pptx_fonts::hebrew_stand_in(family, text)
+                .or_else(|| pptx_fonts::family_for_missing_glyphs(family, text))
+                .unwrap_or(family),
             Script::EastAsian => family,
+        });
+        // A font whose measures are known keeps them, whatever stands in for it.
+        let asked = run.style.font_family.as_deref().filter(|asked| {
+            (is_maths_family(asked) || windows_shares(asked).is_some())
+                && !pptx_fonts::has_stand_in(asked)
+                && family == Some(pptx_fonts::printed_family(asked))
         });
         let key = (
             TextStyle {
                 line_language: None,
-                font_family: family.map(str::to_string),
+                font_family: asked.or(family).map(str::to_string),
                 ..run.style.clone()
             },
             run.href.clone(),
@@ -261,6 +275,10 @@ impl<'a> Styles<'a> {
         style.east_asian_font_family = style
             .east_asian_font_family
             .map(|family| pptx_fonts::printed_east_asian_family(&family).to_string());
+        let named = (run.style.east_asian_font_family.as_deref()).or(family);
+        if let Some(korean) = named.and_then(|named| pptx_fonts::korean_family(named, text)) {
+            style.east_asian_font_family = Some(korean.to_string());
+        }
         // Letter spacing is a whole number of the printer's dots.
         let spacing = (run.style.letter_spacing.unwrap_or(0.0) / DOT_PT).round() * DOT_PT;
         style.letter_spacing = (spacing != 0.0).then_some(spacing);
@@ -287,12 +305,35 @@ impl<'a> Styles<'a> {
             style.east_asian_font_family.as_deref(),
             text,
         );
-        let measured = style
-            .font_family
-            .as_deref()
-            .filter(|_| font_subst::text_script(text) == font_subst::TextScript::Latin)
-            .filter(|named| windows_shares(named).is_some())
-            .unwrap_or(&family);
+        // The font that Windows has for this text, whatever draws it here.
+        let named = match script {
+            Script::Latin => asked.or(style.font_family.as_deref()),
+            Script::EastAsian => (style.east_asian_font_family.as_deref())
+                .or(style.font_family.as_deref())
+                .filter(|named| font_subst::is_east_asian_family(named))
+                .filter(|named| windows_shares(named).is_some()),
+        };
+        let named = match named {
+            Some(named) => named,
+            None if family == "Noto Sans CJK KR" => "Malgun Gothic",
+            None => &family,
+        };
+        // An upright letter takes the height of its row, whatever its width.
+        let is_upright = match upright {
+            UprightCharacters::All => true,
+            UprightCharacters::EastAsian => script == Script::EastAsian,
+            _ => false,
+        };
+        let narrow_letters =
+            pptx_fonts::missing_ascii_advances(named, &style).filter(|_| !is_upright);
+        if script == Script::EastAsian && !is_upright {
+            advance *= pptx_fonts::east_asian_advance(named, text);
+        }
+        let measured = if is_maths_family(named) || windows_shares(named).is_some() {
+            named
+        } else {
+            &family
+        };
         let (ascent, descent) = shares_of(measured, self.natural_lines);
         let slant = needs_slant(&style, text);
         // PowerPoint kerns only the text a `kern` threshold asks for.
@@ -330,11 +371,10 @@ impl<'a> Styles<'a> {
             }
             _ => None,
         };
-        let is_upright = cell.is_some();
         let cell = cell.unwrap_or_default();
         let _ = writeln!(
             self.source,
-            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, ru: {underline}, rs: {strike}),",
+            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),",
             if params.is_empty() { "" } else { ", " },
             wrappers.concat(),
             "]".repeat(wrappers.len()),
@@ -346,6 +386,7 @@ impl<'a> Styles<'a> {
             number(cell.above),
             is_joined(text),
             script == Script::EastAsian,
+            narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
             z = number(size),
         );
         self.keys.len() - 1
@@ -534,12 +575,21 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
     ("Aptos", (0.939, 0.2817)),
     ("Aptos Narrow", (0.939, 0.2817)),
     ("Arial Black", (1.1006, 0.3096)),
+    ("Malgun Gothic", (1.0884, 0.2417)),
+    ("Microsoft JhengHei", (1.0757, 0.2544)),
+    ("Microsoft YaHei", (1.0581, 0.2617)),
+    ("MS Gothic", (0.8594, 0.1406)),
+    ("MS PGothic", (0.8594, 0.1406)),
+    ("Palatino Linotype", (1.0498, 0.2993)),
+    ("SimSun", (0.8594, 0.1406)),
+    ("Verdana", (1.0054, 0.21)),
+    ("Yu Gothic", (0.9849, 0.3022)),
 ];
 
 /// Those of a font that nothing is known of.
 const UNKNOWN_SHARES: (f64, f64) = (0.95, 0.25);
 
-fn windows_shares(family: &str) -> Option<(f64, f64)> {
+pub(super) fn windows_shares(family: &str) -> Option<(f64, f64)> {
     WINDOWS_SHARES
         .iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(family.trim()))
@@ -547,14 +597,14 @@ fn windows_shares(family: &str) -> Option<(f64, f64)> {
 }
 
 /// A font's ascent and descent in the 1.2em line, in em.
-fn line_shares(family: &str) -> (f64, f64) {
+pub(super) fn line_shares(family: &str) -> (f64, f64) {
     if let Some((ascent, descent)) = windows_shares(family) {
         let scale = 1.2 / (ascent + descent);
         return (ascent * scale, descent * scale);
     }
     // The font states room for the tallest formula; a line of text in it takes
     // no more than this.
-    if family.trim().eq_ignore_ascii_case("Cambria Math") {
+    if is_maths_family(family) {
         return (0.9744, 0.2183);
     }
     crate::render::pdf::powerpoint_line_box_em_for_families(&[family])
@@ -634,7 +684,7 @@ impl Items<'_, '_> {
     fn equation(&mut self, run: &Run, equations: &[&MathEquation]) {
         // Its size and paint are the run's; its font is its own.
         let mut styled = run.clone();
-        styled.style.font_family = Some("Cambria Math".to_string());
+        styled.style.font_family = Some(MATHS_FAMILY.to_string());
         styled.style.east_asian_font_family = None;
         styled.style.letter_spacing = None;
         let style = self.styles.index(&styled, "x", UprightCharacters::None);

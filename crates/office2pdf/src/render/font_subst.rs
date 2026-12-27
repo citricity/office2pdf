@@ -758,6 +758,12 @@ fn table_entry(normalized_family: &str) -> Option<(FamilyClass, &'static [&'stat
         "calibri light" => (SansSerif, &["Calibri", "Carlito", "Liberation Sans"]),
         "carlito" => (SansSerif, &["Calibri", "Liberation Sans", "Arimo", "Arial"]),
         "cambria" => (Serif, &["Caladea", "Liberation Serif"]),
+        // Bundled for slides, for the characters they lack.
+        "sarbria" => (Serif, &["Caladea", "Liberation Serif"]),
+        "sarsolas" => (Monospace, &[]),
+        "sarvrit" => (SansSerif, &["Liberation Sans"]),
+        "sarvrit text" => (SansSerif, &["Carlito", "Liberation Sans"]),
+        "sarvrit serif" => (Serif, &["Liberation Serif"]),
         "arial" => (SansSerif, &["Liberation Sans", "Arimo"]),
         "times new roman" => (Serif, &["Liberation Serif", "Tinos"]),
         // The same pair the other way round. LibreOffice writes `Liberation
@@ -1186,6 +1192,18 @@ pub(crate) fn has_named_substitutes(font_family: &str) -> bool {
     table_entry(&normalized_lookup_key(font_family)).is_some()
 }
 
+/// Whether the first substitute there is for a missing family has its very
+/// pair kerning, as measured over all pairs of letters, digits and marks.
+pub(crate) fn has_kerning_twin(font_family: &str) -> bool {
+    let twins: &[&str] = match normalized_lookup_key(font_family).as_str() {
+        "calibri" => &["Carlito"],
+        "arial" => &["Liberation Sans", "Arimo"],
+        "times new roman" => &["Liberation Serif", "Tinos"],
+        _ => &[],
+    };
+    twins.iter().any(|twin| is_primary_font_available(twin))
+}
+
 /// Whether the document or the caller brought the font along.
 pub(crate) fn is_supplied_font(font_family: &str) -> bool {
     ACTIVE_FONT_CONTEXT.with(|cell| {
@@ -1356,6 +1374,9 @@ pub(crate) fn family_is_serif(font_family: &str) -> bool {
             | "bookman old style"
             | "century schoolbook"
             | "caladea"
+            | "sarbria"
+            | "sarmond"
+            | "sarvrit serif"
             | "tinos"
     ) {
         return true;
@@ -2333,6 +2354,8 @@ pub(crate) fn requested_family_keys(doc: &Document) -> BTreeSet<String> {
             .flat_map(|family| crate::render::typst_gen::slide_font_stand_ins(family))
             .collect();
         keys.extend(printed.into_iter().map(normalized_lookup_key));
+        // What prints for a font that PowerPoint lacks, or that has no Hebrew.
+        keys.extend(["arial", "calibri"].map(str::to_string));
     }
     keys
 }

@@ -343,7 +343,7 @@ fn is_date_time_format(format_code: &str) -> bool {
 /// Semicolons inside quoted literals and escaped/control arguments are not
 /// separators. Returning `None` for an unterminated construct keeps callers
 /// from guessing which section Excel would select.
-pub(super) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
+pub(crate) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
     let mut sections: Vec<&str> = Vec::with_capacity(4);
     let mut section_start: usize = 0;
     let mut in_quotes = false;
@@ -374,7 +374,7 @@ pub(super) fn number_format_sections(format: &str) -> Option<Vec<&str>> {
 /// The ordinary positive/negative/zero section Excel uses for `value`.
 /// Conditional formats are left to the dependency because selecting their
 /// first matching predicate needs a complete number-format evaluator.
-pub(super) fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
+pub(crate) fn selected_number_format_section(format: &str, value: f64) -> Option<&str> {
     let sections = number_format_sections(format)?;
     if sections
         .iter()

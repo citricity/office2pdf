@@ -239,12 +239,12 @@ fn column_chart_of(values: [f64; 3]) -> String {
 
 /// Data sitting high above zero (its smallest value above five sixths of
 /// its largest) gets an axis that starts near it, as in Excel: 500..563
-/// takes 490..570 in tens. Data under that ratio keeps an axis from zero
+/// takes 460..570 in tens. Data under that ratio keeps an axis from zero
 /// (issue #2661).
 #[test]
 fn narrow_band_data_gets_an_axis_that_does_not_start_at_zero() {
     let source = rendered_chart(&column_chart_of([500.0, 563.0, 530.0]));
-    for tick in ["[490]", "[500]", "[570]"] {
+    for tick in ["[460]", "[500]", "[570]"] {
         assert!(source.contains(tick), "tick {tick} prints");
     }
     assert!(!source.contains("[0]"), "the axis does not start at zero");

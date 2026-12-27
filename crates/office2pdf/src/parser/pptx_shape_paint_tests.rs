@@ -326,3 +326,20 @@ fn a_bulleted_body_turns_about_the_middle_of_its_text() {
     let bulleted: f64 = top(r#"<a:buChar char="-"/>"#);
     assert!((plain - bulleted).abs() < 2.0, "{plain} {bulleted}");
 }
+
+/// The camera turns the finished drawing, with a gradient that keeps to the
+/// page when the shape itself is turned.
+#[test]
+fn a_revolving_camera_turns_a_gradient_that_keeps_to_the_page() {
+    let gradient = |xfrm: &str, camera: &str| {
+        let fill = r#"<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="00B0F0"/></a:gs></a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill>"#;
+        let page = page(&[sp("", &format!("{xfrm}{RECT}{fill}{camera}"), "")]);
+        let shape = get_shape(&page.elements[0]);
+        let angle = shape.gradient_fill.as_ref().expect("a gradient").angle;
+        (shape.rotation_deg, angle)
+    };
+    let camera = scene(r#"orthographicFront"><a:rot lat="0" lon="0" rev="5400000"/>"#);
+    assert_eq!(gradient(XFRM, &camera), (Some(270.0), 0.0));
+    let turned = XFRM.replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
+    assert_eq!(gradient(&turned, ""), (Some(90.0), 270.0));
+}

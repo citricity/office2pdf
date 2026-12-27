@@ -1485,3 +1485,51 @@ fn a_pie_of_pie_names_its_other_slice_beside_names_kept_as_written() {
     assert!(source.contains("[Other]"), "{source}");
     assert!(!source.contains("Spare"), "{source}");
 }
+
+/// Excel stands the entries of a legend that does not fit one row in columns
+/// a fifth wider than the widest, as PowerPoint does. Measured with 2, 5 and 9
+/// short and long names at the bottom, the top and the left.
+#[test]
+fn a_workbooks_legend_stands_in_columns() {
+    let names = [
+        "Net new revenue",
+        "Operating costs",
+        "Forecast for 2026",
+        "Customer returns",
+        "Staff and travel",
+        "Rents and rates",
+        "Other income",
+        "Tax and interest",
+        "Balance carried",
+    ];
+    let cats = categories("C", 4);
+    let listed: String = (names.iter().enumerate())
+        .map(|(at, name)| {
+            series(at, "", &cats, &FOUR).replace(&format!("S{}<", at + 1), &format!("{name}<"))
+        })
+        .collect();
+    let axes: String = axis("catAx", (1, 2), "b", "", "") + &axis("valAx", (2, 1), "l", "", "");
+    let xml: String = part("", &bars("col", &listed, &axes), &legend("b"));
+    let source: String = source_in(&xml, (480.0, 288.0));
+    let place = |name: &str| -> (f64, f64) {
+        let line: &str = (source.lines().find(|line| line.contains(name))).expect("an entry");
+        let after = |key: &str| -> f64 {
+            let rest: &str = &line[line.find(key).expect("placed") + key.len()..];
+            rest[..rest.find("pt").expect("points")].parse().unwrap()
+        };
+        (after("dx: "), after("dy: "))
+    };
+    let at: Vec<(f64, f64)> = names.iter().map(|name| place(name)).collect();
+    assert!(at[..5].iter().all(|entry| entry.1 == at[0].1), "{at:?}");
+    assert!(at[5..].iter().all(|entry| entry.1 > at[0].1), "{at:?}");
+    let step: f64 = at[1].0 - at[0].0;
+    for index in 0..4 {
+        assert!((at[index + 5].0 - at[index].0).abs() < 0.01, "{at:?}");
+        assert!(
+            (at[index + 1].0 - at[index].0 - step).abs() < 0.01,
+            "{at:?}"
+        );
+    }
+    // The longest entry is 61.9pt wide.
+    assert!((step - 74.3).abs() < 0.3, "{at:?}");
+}

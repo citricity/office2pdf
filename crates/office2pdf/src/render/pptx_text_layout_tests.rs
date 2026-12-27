@@ -384,6 +384,26 @@ fn a_stand_in_keeps_the_seat_of_the_font_it_replaces() {
 }
 
 #[test]
+fn an_equation_keeps_the_seat_of_cambria_math() {
+    let lines = Text::of(vec![vec![run("H", "Cambria Math", 100.0)]]).lines();
+    // Its ascent, and above it what its line lacks of 1.2 em.
+    let (ascent, descent) = line_shares("Cambria Math");
+    let seat = (1.2 - descent) * 100.0;
+    assert!(
+        seat > ascent * 100.0 && (lines[0].2 - seat).abs() < 0.2,
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn letters_keep_the_widths_of_the_east_asian_font_they_name() {
+    // Half an em each, whether or not this machine has the font.
+    let runs = vec![run("iMi", "SimSun", 40.0), run("H", FACE, 40.0)];
+    let glyphs = Text::of(vec![runs]).glyphs();
+    assert_near(glyphs[3].x, LEFT + 60.0);
+}
+
+#[test]
 fn the_spaces_that_end_a_line_count_where_text_does_not_wrap() {
     let start = |text: &str, no_wrap| {
         Text::of(vec![vec![run(text, FACE, 40.0)]])
@@ -461,6 +481,7 @@ fn an_empty_last_line_of_smartart_has_a_height() {
 fn a_line_of_the_maths_font_in_smartart_is_as_high_as_cambrias() {
     // As PowerPoint printed three lines of 29.04pt at 90%, 30.6pt apart.
     let (above, below) = natural_line_shares("Cambria Math");
+    assert_eq!(natural_line_shares(" cambria math"), (above, below));
     assert!((0.9 * 29.04 * (above + below) - 30.6).abs() < 0.12);
 }
 
@@ -1329,4 +1350,21 @@ fn turned_text_keeps_off_the_exact_diagonal() {
         })
         .glyphs();
     assert!((vertical[0].angle - 134.9).abs() < 0.02);
+}
+
+/// The widths of a font this machine lacks are those of level letters.
+#[test]
+fn stacked_letters_of_a_missing_font_are_a_row_high() {
+    let context =
+        crate::render::font_context::FontSearchContext::for_test(Vec::new(), &[], &[], &[]);
+    let source = |upright: UprightCharacters| {
+        let mut ctx = GenCtx::new();
+        let mut styles = Styles::new(&mut ctx);
+        crate::render::font_subst::with_font_search_context(Some(&context), || {
+            styles.index(&run("ab", "Verdana", 20.0), "ab", upright);
+        });
+        styles.source
+    };
+    assert!(source(UprightCharacters::None).contains("v: \"verdana\""));
+    assert!(source(UprightCharacters::All).contains("v: none"));
 }

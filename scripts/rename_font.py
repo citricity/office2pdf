@@ -56,6 +56,23 @@ def renamed(table, family, bold):
     return header + data
 
 
+def read_as_unicode(table):
+    """The character map with the codes of a symbol font for Unicode too.
+
+    Windows' own symbol fonts state both; some readers ask for the second.
+    """
+    version, count = struct.unpack_from(">HH", table)
+    records = [struct.unpack_from(">HHI", table, 4 + 8 * i) for i in range(count)]
+    symbols = [offset for *key, offset in records if key == [3, 0]]
+    if not symbols or any(platform == 0 for platform, *_ in records):
+        return table
+    records = sorted([*records, (0, 3, symbols[0])])
+    header = struct.pack(">HH", version, len(records))
+    for platform, encoding, offset in records:
+        header += struct.pack(">HHI", platform, encoding, offset + 8)
+    return header + table[4 + 8 * count :]
+
+
 def checksum(data):
     padded = data + b"\0" * (-len(data) % 4)
     return sum(struct.unpack(f">{len(padded) // 4}I", padded)) & 0xFFFFFFFF
@@ -94,6 +111,7 @@ def main(source, target, family):
     head[8:12] = b"\0" * 4
     tables[b"head"] = bytes(head)
     tables[b"name"] = renamed(tables[b"name"], family, bold)
+    tables[b"cmap"] = read_as_unicode(tables[b"cmap"])
     with open(target, "wb") as file:
         file.write(write_font(data[:4], tables))
 

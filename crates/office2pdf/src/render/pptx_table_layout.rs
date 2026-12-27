@@ -110,10 +110,10 @@ fn opacity(alpha: Option<f64>) -> String {
 fn shadow_source(cast: &PowerPointTableShadow) -> String {
     let shadow = &cast.shadow;
     let angle = shadow.direction.to_radians();
-    let Color { r, g, b } = shadow.color;
+    let Color { r, g, b } = cast.picture_color;
     format!(
         "(dx: {}, dy: {}, sx: {}, sy: {}, ax: {}, ay: {}, sigma: {}, alpha: {}, paint: {}, \
-         soft: \"#{b:02x}{g:02x}{r:02x}\")",
+         soft: \"#{r:02x}{g:02x}{b:02x}\")",
         number(shadow.distance * angle.cos()),
         number(shadow.distance * angle.sin()),
         number(cast.scale.0),
