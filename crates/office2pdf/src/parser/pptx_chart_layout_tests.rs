@@ -2973,10 +2973,11 @@ fn numbers_in_text_cells_are_dates_on_a_date_axis() {
     assert!(drawn(&xml, None).0.unwrap().date_axis.is_some());
 }
 
-/// `include_hidden_objects` prints whole what PowerPoint cuts or drops.
+/// `include_hidden_objects` and `print_full_chart_text` print whole what
+/// PowerPoint cuts or drops.
 #[test]
 fn names_print_whole_where_hidden_objects_do() {
-    let options = ConvertOptions {
+    let hidden = ConvertOptions {
         include_hidden_objects: true,
         ..ConvertOptions::default()
     };
@@ -3024,7 +3025,8 @@ fn names_print_whole_where_hidden_objects_do() {
                 source.matches(last).count()
             }
         };
-        assert_eq!(found(&options), times);
+        assert_eq!(found(&hidden), times);
+        assert_eq!(found(&whole()), times);
         assert!(found(&ConvertOptions::default()) < times);
     }
 }
@@ -3340,4 +3342,113 @@ fn whole_names_beside_a_plot_keep_their_words() {
         let (_, source) = drawn_with(&deck(&xml, None), &options);
         assert!(has_label(&source, word), "{side} {layout}");
     }
+}
+
+/// The option that prints chart names whole, and nothing else.
+fn whole() -> ConvertOptions {
+    ConvertOptions {
+        print_full_chart_text: true,
+        ..ConvertOptions::default()
+    }
+}
+
+/// `print_full_chart_text` leaves hidden shapes hidden.
+#[test]
+fn whole_chart_names_show_no_hidden_shape() {
+    let shape = r#"<p:sp><p:nvSpPr><p:cNvPr id="9" name="s" hidden="1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Unseen</a:t></a:r></a:p></p:txBody></p:sp>"#;
+    let xml: String = chart_xml(2, COLUMNS, &names(&[LONG_NAME; 8]), &[3.0; 8], 18);
+    let deck: Vec<u8> = deck_with(&xml, None, (shape, ""));
+    let (_, source) = drawn_with(&deck, &whole());
+    assert!(!source.contains("Unseen") && !source.contains('\u{2026}'));
+    let hidden = ConvertOptions {
+        include_hidden_objects: true,
+        ..ConvertOptions::default()
+    };
+    assert!(drawn_with(&deck, &hidden).1.contains("Unseen"));
+}
+
+/// The names in a treemap and a sunburst that Office leaves out print too: in
+/// white where they are set small enough, else in a colour seen anywhere.
+#[test]
+fn labels_that_do_not_fit_a_cell_print_whole() {
+    for layout in ["treemap", "sunburst"] {
+        let long = "Branch of a very long name that nothing holds in one line";
+        let deck: Vec<u8> = extended_deck(layout);
+        let chart: String = part_text(&deck, "ppt/charts/chart1.xml")
+            .replace("Leaf0", long)
+            .replace("Leaf1", &"Endless".repeat(20));
+        let deck: Vec<u8> = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+        let (_, usual) = drawn_with(&deck, &ConvertOptions::default());
+        let (_, source) = drawn_with(&deck, &whole());
+        assert!(!has_label(&usual, long), "{layout}");
+        assert!(has_label(&source, long), "{layout}");
+        let endless: &str = printing(&source, &"Endless".repeat(20)).expect("it prints");
+        assert!(endless.contains("rgb(38, 38, 38)"), "{endless}");
+    }
+}
+
+/// A funnel's label that its bar has no room for prints beside the bar, on the
+/// chart, in a colour that shows there.
+#[test]
+fn a_funnels_labels_print_beside_low_bars() {
+    let series = r#"<cx:series layoutId="funnel"><cx:dataLabels><cx:visibility categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let deck: Vec<u8> = extended_deck("funnel");
+    let chart: String =
+        part_text(&deck, "ppt/charts/chart1.xml").replace("Leaf0", "Widerthanthelowestbar");
+    let from: usize = chart.find("<cx:series ").unwrap();
+    let to: usize = chart.find("</cx:series>").unwrap() + "</cx:series>".len();
+    let chart: String = format!("{}{series}{}", &chart[..from], &chart[to..])
+        .replace(r#"type="size""#, r#"type="val""#);
+    let deck: Vec<u8> = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+    let dark = |options: &ConvertOptions| drawn_with(&deck, options).1.contains("rgb(38, 38, 38)");
+    assert!(dark(&whole()));
+    assert!(!dark(&ConvertOptions::default()));
+}
+
+/// A word as long as an email address stays in one piece, under a plot,
+/// beside it and in a data table.
+#[test]
+fn whole_names_keep_their_longest_words() {
+    let word = "firstname.surname@department.example.org";
+    let words: [&str; 8] = [word; 8];
+    let table: String = chart_xml(2, COLUMNS, &names(&words), &[3.0; 8], 10).replace(
+        "</c:plotArea>",
+        r#"<c:dTable><c:showKeys val="1"/></c:dTable></c:plotArea>"#,
+    );
+    for xml in [
+        chart_xml(2, COLUMNS, &names(&words), &[3.0; 8], 10),
+        chart_xml(2, BARS, &names(&words), &[3.0; 8], 10),
+        table,
+    ] {
+        let (_, source) = drawn_with(&deck(&xml, None), &whole());
+        assert_eq!(source.matches("example.org]").count(), 8);
+        assert_eq!(source.matches("[firstname.surname").count(), 8);
+    }
+}
+
+/// A data table of more rows than the chart is high keeps them on it.
+#[test]
+fn a_data_table_of_many_whole_names_stays_on_its_chart() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[1.0; 2], 10);
+    let from: usize = xml.find("<c:ser>").unwrap();
+    let to: usize = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let all: String = (0..40)
+        .map(|at| {
+            let name = format!("<c:tx><c:v>Row{at}x</c:v></c:tx>");
+            let order = format!(r#"<c:idx val="{at}"/><c:order val="{at}"/>{name}"#);
+            xml[from..to].replace(r#"<c:idx val="0"/><c:order val="0"/>"#, &order)
+        })
+        .collect();
+    let xml: String = format!("{}{all}{}", &xml[..from], &xml[to..]).replace(
+        "</c:plotArea>",
+        r#"<c:dTable><c:showKeys val="1"/></c:dTable></c:plotArea>"#,
+    );
+    let lowest = |options: &ConvertOptions| {
+        let (_, source) = drawn_with(&deck(&xml, None), options);
+        let rows = labels_where(&source, |text| text.starts_with("Row"));
+        assert_eq!(rows.len(), 40);
+        (rows.iter()).fold(0.0, |most, (_, (_, y))| f64::max(most, *y))
+    };
+    assert!(lowest(&whole()) < 320.0);
+    assert!(lowest(&ConvertOptions::default()) > 320.0);
 }

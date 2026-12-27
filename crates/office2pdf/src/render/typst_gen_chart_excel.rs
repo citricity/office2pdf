@@ -192,16 +192,12 @@ const DATE_LEAN_EM: f64 = 1.45;
 const HALF_TURN_DEG: f64 = 45.0;
 const HALF_TURN_NUDGE_DEG: f64 = 0.3;
 
-/// Whether `chart` is drawn here: one in a workbook laid out for Windows,
-/// a pie or a chart plotted on axes the classic way.
+/// Whether `chart` is drawn here: one in a workbook laid out for Windows, or
+/// one in a Word file whose names print whole, a pie or a chart plotted on
+/// axes the classic way.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     chart.axis_details.windows_worksheet
-        && matches!(
-            chart.host,
-            crate::ir::ChartHost::Spreadsheet
-                | crate::ir::ChartHost::SpreadsheetChartsheet
-                | crate::ir::ChartHost::Presentation
-        )
+        && (chart.host != crate::ir::ChartHost::WordProcessing || chart.axis_details.whole_names)
         && match &chart.ex_plot {
             Some(_) => ex::plan_of(chart).is_some(),
             None => pie::lays_out(chart) || radar::lays_out(chart) || plots_on_axes(chart),
@@ -478,6 +474,9 @@ impl Plot {
 /// The least a line of a turned label holds where names print whole, over the
 /// size: a few letters, whatever room there is.
 const LEAST_WHOLE_LINE_EM: f64 = 6.0;
+/// The most of a chart's width such a line takes beside the plot, which a word
+/// as long as an email address may need.
+const WHOLE_WORD_SHARE: f64 = 0.7;
 
 /// How the category axis sets its labels.
 #[derive(Clone, Debug, PartialEq)]
@@ -1966,7 +1965,12 @@ fn hold_whole(
     }
     // At least a few letters to a line, over the plot where need be.
     let room: f64 = reach - face.label_gap();
-    let longest: f64 = room.max(LEAST_WHOLE_LINE_EM * face.size);
+    let widest_word: f64 = (texts.iter().flat_map(|text| text.split_whitespace()))
+        .map(|word| face.width(word) + 0.01)
+        .fold(0.0, f64::max);
+    let longest: f64 = room
+        .max(LEAST_WHOLE_LINE_EM * face.size)
+        .max(widest_word.min(2.0 * reach));
     let labels: Vec<(usize, Vec<String>)> = texts
         .iter()
         .enumerate()
@@ -2932,6 +2936,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         usize::MAX
     };
     let crowded_room: f64 = frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT;
+    // How wide a name that prints whole may be for the sake of one long word.
+    let word_room: f64 = WHOLE_WORD_SHARE * frame_w;
     // What the names beside a stated plot take where they may be `room` wide.
     let names_run = |room: f64| -> f64 {
         if !(details.on_slide && horizontal && stated.is_some() && left_labels) {
@@ -2940,7 +2946,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let widest: f64 = left_texts
             .iter()
             .map(|text| {
-                let lines = name_lines(chart, text, (room, crowded_room), side_lines, left_face);
+                let lines = name_lines(chart, text, (room, word_room), side_lines, left_face);
                 left_face.widest_seated(chart, &lines)
             })
             .fold(0.0, f64::max);
@@ -2998,13 +3004,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .map(|text| {
             if horizontal {
-                name_lines(
-                    chart,
-                    text,
-                    (side_room, crowded_room),
-                    side_lines,
-                    left_face,
-                )
+                name_lines(chart, text, (side_room, word_room), side_lines, left_face)
             } else {
                 vec![text.clone()]
             }

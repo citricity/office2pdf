@@ -251,3 +251,37 @@ fn narrow_band_data_gets_an_axis_that_does_not_start_at_zero() {
     let wide = rendered_chart(&column_chart_of([40.0, 49.0, 45.0]));
     assert!(wide.contains("[0]") && wide.contains("[60]"));
 }
+
+/// `print_full_chart_text` prints every name whole in either layout, where
+/// Excel cuts them or leaves some out.
+#[test]
+fn names_print_whole_in_a_worksheets_chart() {
+    let names: String = (0..60)
+        .map(|at| {
+            format!(r#"<c:pt idx="{at}"><c:v>Name{at}x of many words to be cut</c:v></c:pt>"#)
+        })
+        .collect();
+    let values: String = (0..60)
+        .map(|at| format!(r#"<c:pt idx="{at}"><c:v>2</c:v></c:pt>"#))
+        .collect();
+    let xml: String = chart_space(&format!(
+        r#"<c:autoTitleDeleted val="1"/><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:strRef><c:strCache><c:ptCount val="60"/>{names}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="60"/>{values}</c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea>"#
+    ));
+    for layout in [crate::config::Layout::Mac, crate::config::Layout::Windows] {
+        let shown = |print_full_chart_text: bool| -> usize {
+            let source: String = rendered_chart_with(
+                &xml,
+                &ConvertOptions {
+                    layout,
+                    print_full_chart_text,
+                    ..ConvertOptions::default()
+                },
+            );
+            (0..60)
+                .filter(|at| source.contains(&format!("Name{at}x")))
+                .count()
+        };
+        assert_eq!(shown(true), 60, "{layout:?}");
+        assert!(shown(false) < 60, "{layout:?}");
+    }
+}

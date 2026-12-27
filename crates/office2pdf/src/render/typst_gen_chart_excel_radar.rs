@@ -99,7 +99,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             name_lines(
                 chart,
                 text,
-                (label_w, area.w / 2.0),
+                (label_w, WHOLE_WORD_SHARE * area.w),
                 most_lines,
                 &category_face,
             )

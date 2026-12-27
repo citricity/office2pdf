@@ -9,6 +9,9 @@ pub(in super::super) struct ChartContext {
     charts: HashMap<usize, Vec<Chart>>,
 }
 
+/// The size Word gives a new chart, in points.
+const NEW_CHART_PT: (f64, f64) = (432.0, 252.0);
+
 impl ChartContext {
     pub(in super::super) fn empty() -> Self {
         Self {
@@ -23,6 +26,7 @@ impl ChartContext {
 
 pub(in super::super) fn build_chart_context_from_xml(
     doc_xml: Option<&str>,
+    whole_names: bool,
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
 ) -> ChartContext {
     let mut charts: HashMap<usize, Vec<Chart>> = HashMap::new();
@@ -66,7 +70,7 @@ pub(in super::super) fn build_chart_context_from_xml(
         .map(crate::parser::pptx::parse_theme_line_styles)
         .unwrap_or_default();
 
-    for (body_index, relationship_id) in chart_references {
+    for (body_index, relationship_id, size) in chart_references {
         if let Some(chart_path) = chart_relationships.get(&relationship_id)
             && let Some(chart_xml) = read_zip_text(archive, chart_path)
             && let Some(mut chart) = crate::parser::chart_style::parse_chart_with_style(
@@ -86,6 +90,13 @@ pub(in super::super) fn build_chart_context_from_xml(
                 &theme_fonts,
                 &theme_line_styles,
             );
+            if whole_names {
+                // Only the layout of Office on Windows holds whole names, and
+                // it needs to know the chart's size.
+                chart.axis_details.whole_names = true;
+                chart.axis_details.windows_worksheet = true;
+                chart.axis_details.flow_size = Some(size.unwrap_or(NEW_CHART_PT));
+            }
             charts.entry(body_index).or_default().push(chart);
         }
     }

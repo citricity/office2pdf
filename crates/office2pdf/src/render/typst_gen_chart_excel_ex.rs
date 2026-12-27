@@ -55,6 +55,10 @@ const LABELS_HEIGHT_SHARE: f64 = 0.3;
 /// The narrowest slot every label is shown in, over the size.
 const SHOWN_SLOT_EM: f64 = 0.9;
 
+/// The colour of a label that prints whole beside or across the mark that it
+/// does not fit in: seen on the chart's ground and on most marks.
+pub(in super::super) const OFF_MARK_TEXT: Color = Color::new(38, 38, 38);
+
 /// The plan of a chart laid out here.
 pub(super) fn plan_of(chart: &Chart) -> Option<&ChartExClassic> {
     match &chart.ex_plot {
@@ -163,7 +167,12 @@ fn set_whole(
     slot: f64,
     frame_h: f64,
 ) -> (Setting, Vec<String>) {
-    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h).max(4.0 * face.size);
+    let widest_word: f64 = (texts.iter().flat_map(|text| text.split_whitespace()))
+        .map(|word| face.width(word) + 0.01)
+        .fold(0.0, f64::max);
+    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h)
+        .max(4.0 * face.size)
+        .max(widest_word.min(WHOLE_WORD_SHARE * frame_h));
     let fits: bool = match setting {
         Setting::Turned(deg) => {
             let turn: f64 = deg.to_radians();
@@ -916,11 +925,15 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
             };
             let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
             let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            let place: (f64, f64) = if canvas.horizontal {
-                if label.text_h > rect.h || label.text_w > rect.w {
+            let fits: bool = label.text_h <= rect.h && label.text_w <= rect.w;
+            let place: (f64, f64) = if canvas.horizontal && fits {
+                middle
+            } else if canvas.horizontal {
+                if !chart.axis_details.whole_names {
                     continue;
                 }
-                middle
+                let half: f64 = label.text_w / 2.0;
+                (rect.right() + CLEARANCE_PT + half, middle.1)
             } else {
                 let falls: bool = match plan.running.get(index).copied().flatten() {
                     Some((start, end)) => end < start,
@@ -940,10 +953,18 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                 };
                 (middle.0, y)
             };
+            let place: (f64, f64) = if chart.axis_details.whole_names && label.moved.is_none() {
+                label.kept_inside(place, canvas.frame)
+            } else {
+                place
+            };
             // A label with its middle on a mark must stand out from it; that of
             // a lower column lies on the chart's own ground.
-            let on_mark: bool = canvas.horizontal
-                || plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1);
+            let on_mark: bool = if canvas.horizontal {
+                fits
+            } else {
+                plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1)
+            };
             let color: Option<Color> = on_mark
                 .then(|| {
                     let behind: Color = series
@@ -954,6 +975,9 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                     labels::readable_color(chart, series, behind)
                 })
                 .flatten();
+            // Its own colour may be meant for the bar it does not fit in.
+            let color: Option<Color> =
+                color.or((canvas.horizontal && !fits).then_some(OFF_MARK_TEXT));
             let Some(color) = color else {
                 label.write(out, place, middle);
                 continue;

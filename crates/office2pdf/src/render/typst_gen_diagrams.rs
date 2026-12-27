@@ -263,6 +263,8 @@ fn generate_chart_body(
     frame: Option<(f64, f64)>,
     sheet_frame_origin_pt: Option<(f64, f64)>,
 ) {
+    // Names print whole in a chart of a known size only.
+    let frame: Option<(f64, f64)> = frame.or(chart.axis_details.flow_size);
     // A data table prints the category names in its header row, so the
     // category axis keeps no labels, or band, of its own.
     let with_table: Chart;
@@ -4460,6 +4462,12 @@ fn crowded_category_labels(chart: &Chart, plot_w: f64) -> Option<CrowdedCategory
     if flat <= 1 {
         return None;
     }
+    if chart.axis_details.whole_names {
+        return Some(CrowdedCategoryLabels {
+            step: 1,
+            turned: true,
+        });
+    }
     let turned: usize = bands(EXCEL_TURNED_LABEL_PITCH_EM * size_pt);
     Some(if turned < flat {
         CrowdedCategoryLabels {
@@ -4564,7 +4572,8 @@ fn rotated_category_label_content(chart: &Chart, category: &str, label: &str) ->
 /// word-boundary behavior, falling back to characters only when the first word
 /// alone cannot fit (issue #1012).
 fn chart_category_label_text(chart: &Chart, label: &str, box_w: f64) -> String {
-    if !chart.category_axis_text_style.ellipsis_overflow
+    if chart.axis_details.whole_names
+        || !chart.category_axis_text_style.ellipsis_overflow
         || chart_category_label_advance_pt(chart, label).is_none_or(|width| width <= box_w)
     {
         return label.to_string();

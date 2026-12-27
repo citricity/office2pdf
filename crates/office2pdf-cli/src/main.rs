@@ -138,6 +138,10 @@ struct Cli {
     #[arg(long)]
     print_full_cell_text: bool,
 
+    /// Print the names in PPTX, XLSX and DOCX charts whole where Office cuts them short or leaves them out for want of room, so that they can be searched and redacted; they may then overlap other parts of the chart, and charts in XLSX and DOCX files are laid out as Office on Windows does. Dates left out between others on a date axis stay out; default: cut, as Office exports
+    #[arg(long)]
+    print_full_chart_text: bool,
+
     /// Let the XLSX header/footer field &Z print the input file's folder.
     /// Default: &Z prints nothing, so the PDF never shows where the input
     /// lives on this machine
@@ -473,6 +477,7 @@ fn build_convert_options(
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
         print_full_cell_text: cli.print_full_cell_text,
+        print_full_chart_text: cli.print_full_chart_text,
         pdf_standard,
         paper_size,
         default_paper_size: cli.default_paper.clone(),

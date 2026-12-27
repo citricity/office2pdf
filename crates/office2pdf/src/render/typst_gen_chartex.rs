@@ -541,6 +541,65 @@ fn approx_text_w(text: &str, size_pt: f64) -> f64 {
     text.chars().count() as f64 * size_pt * 0.5
 }
 
+/// The smallest size a label that must print whole is set in.
+const LEAST_WHOLE_PT: f64 = 4.0;
+
+/// The largest size, up to `most`, at which `text` fits in `room` broken at
+/// its spaces, the width it needs then, and whether it does fit.
+fn whole_label_fit(text: &str, room: (f64, f64), most: f64) -> (f64, f64, bool) {
+    let set_in = |size: f64| -> (f64, bool) {
+        let (mut lines, mut line, mut widest) = (1.0, 0.0, 0.0_f64);
+        for word in text.split_whitespace() {
+            // The estimate is short for capitals; leave a word some more.
+            let word: f64 = 1.3 * approx_text_w(word, size);
+            widest = widest.max(word);
+            if line > 0.0 && line + size * 0.5 + word > room.0 {
+                (lines, line) = (lines + 1.0, word);
+            } else {
+                line += word + size * 0.5;
+            }
+        }
+        let fits: bool = widest <= room.0 && lines * size * LINE_H_EM <= room.1;
+        (room.0.max(widest), fits)
+    };
+    let mut size: f64 = most;
+    loop {
+        let (width, fits) = set_in(size);
+        if fits || size <= LEAST_WHOLE_PT {
+            return (size, width, fits);
+        }
+        size = (size - 0.5).max(LEAST_WHOLE_PT.min(most));
+    }
+}
+
+/// Print `text` whole in `cell` of a treemap, where Office leaves it out:
+/// smaller, or over the cells beside it in a colour seen on and off them.
+fn write_whole_label(out: &mut String, chart: &Chart, plot: Area, cell: Area, text: &str) {
+    let room: (f64, f64) = (cell.w - 2.0 * TREEMAP_LABEL_X_PT, cell.h);
+    let (size, width, fits) = whole_label_fit(text, room, label_pt(chart));
+    let x: f64 = (cell.x + TREEMAP_LABEL_X_PT).min(plot.x + plot.w - width);
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#set par(leading: 0.2em)\n#text(size: {}pt, fill: {}, top-edge: \"ascender\", bottom-edge: \"baseline\")[{}]])",
+        format_f64(x.max(plot.x)),
+        format_f64(cell.y),
+        format_f64(width),
+        format_f64(size),
+        whole_label_paint(fits),
+        escape_typst(text),
+    );
+}
+
+/// White as the other labels on a branch's own colour, dark where the text
+/// runs out of it.
+fn whole_label_paint(fits: bool) -> String {
+    if fits {
+        "white".to_string()
+    } else {
+        rgb(&chart_excel::ex::OFF_MARK_TEXT)
+    }
+}
+
 fn write_label(out: &mut String, chart: &Chart, (x, baseline): (f64, f64), text: &str) {
     let size: f64 = label_pt(chart);
     let _ = writeln!(
@@ -572,14 +631,22 @@ fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot:
             cell.y += label_line;
             cell.h -= label_line;
         }
-        write_treemap_node(out, chart, node, cell);
+        write_treemap_node(out, chart, node, cell, plot);
     }
     // Excel lays each top-level branch's name over its top-left corner.
     for (node, cell) in nodes.iter().zip(&cells) {
-        if !node.children.is_empty()
-            && !node.label.is_empty()
-            && approx_text_w(&node.label, label_pt(chart)) <= cell.w
-        {
+        if node.children.is_empty() || node.label.is_empty() {
+            continue;
+        }
+        if approx_text_w(&node.label, label_pt(chart)) > cell.w {
+            if chart.axis_details.whole_names {
+                let band = Area {
+                    h: if node.banner { label_line } else { cell.h },
+                    ..*cell
+                };
+                write_whole_label(out, chart, plot, band, &node.label);
+            }
+        } else {
             write_label(
                 out,
                 chart,
@@ -595,11 +662,17 @@ fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot:
     }
 }
 
-fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cell: Area) {
+fn write_treemap_node(
+    out: &mut String,
+    chart: &Chart,
+    node: &ChartTreeNode,
+    cell: Area,
+    plot: Area,
+) {
     if !node.children.is_empty() {
         let values: Vec<f64> = node.children.iter().map(|child| child.value).collect();
         for (child, area) in node.children.iter().zip(squarify(&values, cell)) {
-            write_treemap_node(out, chart, child, area);
+            write_treemap_node(out, chart, child, area, plot);
         }
         return;
     }
@@ -634,6 +707,8 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
             ),
             &node.label,
         );
+    } else if chart.axis_details.whole_names && !node.label.is_empty() {
+        write_whole_label(out, chart, plot, cell, &node.label);
     }
 }
 
@@ -679,13 +754,14 @@ fn write_sunburst(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot
         let box_h: f64 = SUNBURST_LABEL_LINES * label_pt(chart) * LINE_H_EM;
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, fill: white)[{}]]]))",
+            "#place(top + left, dx: {}pt, dy: {}pt, rotate({}deg, box(width: {}pt, height: {}pt)[#align(center + horizon)[#text(size: {}pt, fill: {})[{}]]]))",
             format_f64(label.x - label.width / 2.0),
             format_f64(label.y - box_h / 2.0),
             format_f64(label.angle_deg),
             format_f64(label.width),
             format_f64(box_h),
-            format_f64(label_pt(chart)),
+            format_f64(label.size),
+            whole_label_paint(label.fits),
             escape_typst(&label.text),
         );
     }
@@ -698,6 +774,9 @@ struct RadialLabel {
     y: f64,
     angle_deg: f64,
     width: f64,
+    size: f64,
+    /// Whether it stays on its segment.
+    fits: bool,
     text: String,
 }
 
@@ -776,6 +855,20 @@ fn write_sunburst_level(
                 y: at.centre.1 + mid_radius * mid_angle.sin(),
                 angle_deg: radial_turn_deg(mid_angle),
                 width,
+                size: label_pt(chart),
+                fits: true,
+                text: node.label.clone(),
+            });
+        } else if chart.axis_details.whole_names && !node.label.is_empty() {
+            let room: (f64, f64) = (width, mid_radius * sweep.abs());
+            let (size, width, fits) = whole_label_fit(&node.label, room, label_pt(chart));
+            labels.push(RadialLabel {
+                x: at.centre.0 + mid_radius * mid_angle.cos(),
+                y: at.centre.1 + mid_radius * mid_angle.sin(),
+                angle_deg: radial_turn_deg(mid_angle),
+                width,
+                size,
+                fits,
                 text: node.label.clone(),
             });
         }
@@ -955,7 +1048,9 @@ fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot:
                     (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
                 }
                 let text_pt: f64 = 7.0;
-                if approx_text_w(label, text_pt) <= (x1 - x0) && y1 - y0 >= text_pt {
+                if chart.axis_details.whole_names
+                    || approx_text_w(label, text_pt) <= (x1 - x0) && y1 - y0 >= text_pt
+                {
                     labels.push(((x0 + x1) / 2.0, (y0 + y1) / 2.0, text_pt, label.clone()));
                 }
             }

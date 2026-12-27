@@ -539,20 +539,22 @@ fn test_cli_pptx_opt_outs_are_off_unless_asked() {
             options.straighten_wordart,
             options.true_effect_colors,
             options.disable_text_effects,
+            options.print_full_chart_text,
         ]
     };
-    assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 5]);
+    assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 6]);
     for (index, flag) in [
         "--include-hidden-objects",
         "--shrink-overflowing-text",
         "--straighten-wordart",
         "--true-effect-colors",
         "--disable-text-effects",
+        "--print-full-chart-text",
     ]
     .into_iter()
     .enumerate()
     {
-        let mut expected = [false; 5];
+        let mut expected = [false; 6];
         expected[index] = true;
         assert_eq!(read(&["office2pdf", flag, "slides.pptx"]), expected);
     }

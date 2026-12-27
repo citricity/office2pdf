@@ -225,6 +225,11 @@ fn handle_convert_inner(
     {
         options.disable_text_effects = true;
     }
+    if let Some(full) = query.get("print_full_chart_text")
+        && (full == "true" || full == "1")
+    {
+        options.print_full_chart_text = true;
+    }
 
     // Convert
     let result =

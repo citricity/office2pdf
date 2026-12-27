@@ -5,6 +5,11 @@
 
 use super::*;
 
+/// How wide a word of a name that prints whole may be before it is broken, in
+/// ems: more than an email address takes.
+const WHOLE_WORD_EM: f64 = 25.0;
+/// The most of a chart its data table takes where names print whole.
+const WHOLE_TABLE_SHARE: f64 = 0.75;
 /// Between the chart area's edge, or the band below, and the table: under a
 /// vertical plot, and to its left.
 const FOOT_PT: f64 = 5.0;
@@ -52,6 +57,10 @@ pub(super) struct DataTable<'a> {
     absent_is_true: bool,
     /// The chart's height, on a slide.
     frame_h: Option<f64>,
+    /// The most the table may take under the plot, and how far its lines are
+    /// pushed together to keep to that where names print whole.
+    most_h: f64,
+    squeeze: f64,
 }
 
 /// `chart` with its legend naming every series, in the table's own text.
@@ -126,6 +135,8 @@ impl<'a> DataTable<'a> {
         }
         let mut table = DataTable {
             frame_h: posed.axis_details.on_slide.then_some(frame.1),
+            most_h: WHOLE_TABLE_SHARE * frame.1,
+            squeeze: 1.0,
             table,
             face,
             under_bars,
@@ -207,29 +218,40 @@ impl<'a> DataTable<'a> {
                             let room: f64 = band - SLIDE_HEADER_CLEARANCE_PT;
                             (
                                 room.max(self.face.size / 2.0),
-                                (1.5 * band).max(8.0 * self.face.size),
+                                (1.5 * band).max(WHOLE_WORD_EM * self.face.size),
                             )
                         },
                         most,
                         &self.face,
                     );
                 }
-                broken_lines(
-                    &formatted_category_axis_label(chart, category),
-                    band - NAME_LEAD_PT,
-                    &self.face,
-                )
+                let name: String = formatted_category_axis_label(chart, category);
+                if chart.axis_details.whole_names {
+                    let room: f64 = (band - NAME_LEAD_PT).max(self.face.size / 2.0);
+                    let widest: f64 = (1.5 * band).max(WHOLE_WORD_EM * self.face.size);
+                    return name_lines(chart, &name, (room, widest), usize::MAX, &self.face);
+                }
+                broken_lines(&name, band - NAME_LEAD_PT, &self.face)
             })
             .collect();
+        if chart.axis_details.whole_names {
+            let taken: f64 = self.header_h() + self.rows_h();
+            self.squeeze = (self.squeeze * self.most_h / taken).min(1.0);
+        }
+    }
+
+    /// From one line of a name to the next.
+    fn pitch(&self) -> f64 {
+        self.face.line * self.squeeze
     }
 
     fn row_h(&self) -> f64 {
-        self.face.ascent + self.face.descent + ROW_PADDING_PT
+        (self.face.ascent + self.face.descent + ROW_PADDING_PT) * self.squeeze
     }
 
     /// The height of one series' row, which its name's lines raise.
     fn height_of(&self, row: &Row) -> f64 {
-        self.row_h() + row.name.len().saturating_sub(1) as f64 * self.face.line
+        self.row_h() + row.name.len().saturating_sub(1) as f64 * self.pitch()
     }
 
     fn rows_h(&self) -> f64 {
@@ -243,7 +265,8 @@ impl<'a> DataTable<'a> {
         } else {
             HEADER_PADDING_PT
         };
-        self.face.ascent + self.face.descent + (lines - 1) as f64 * self.face.line + padding
+        (self.face.ascent + self.face.descent + padding) * self.squeeze
+            + (lines - 1) as f64 * self.pitch()
     }
 
     /// The band under the plot that holds the table and, for a bar chart, the
@@ -294,12 +317,12 @@ impl<'a> DataTable<'a> {
         for (column, lines) in self.header.iter().enumerate() {
             // PowerPoint centres the shorter names on the tallest.
             let drop: f64 = if self.frame_h.is_some() {
-                (tallest - lines.len()) as f64 * face.line / 2.0
+                (tallest - lines.len()) as f64 * self.pitch() / 2.0
             } else {
                 0.0
             };
             for (number, line) in lines.iter().enumerate() {
-                let y: f64 = top + first + drop + number as f64 * face.line;
+                let y: f64 = top + first + drop + number as f64 * self.pitch();
                 set(out, (centre(column), y), Anchor::Center, line);
             }
         }
@@ -316,7 +339,7 @@ impl<'a> DataTable<'a> {
                     chart,
                     entry,
                     (left + self.key_lead, baseline),
-                    face.line,
+                    self.pitch(),
                     &attrs,
                 );
             } else if row.name.is_empty() {
@@ -329,7 +352,7 @@ impl<'a> DataTable<'a> {
             }
             let name_middle: f64 = left + self.name_x() + face.widest(&row.name) / 2.0;
             for (number, line) in row.name.iter().enumerate() {
-                let y: f64 = baseline + number as f64 * face.line;
+                let y: f64 = baseline + number as f64 * self.pitch();
                 set(out, (name_middle, y), Anchor::Center, line);
             }
             let baseline: f64 = baseline + (self.height_of(row) - self.row_h()) / 2.0;
