@@ -11,6 +11,7 @@ pub(crate) mod drawingml;
 pub(crate) mod embedded_fonts;
 #[path = "pptx_emf.rs"]
 pub(crate) mod emf;
+mod eot_font;
 pub(crate) mod metadata;
 pub(crate) mod metafile;
 pub(crate) mod omml;

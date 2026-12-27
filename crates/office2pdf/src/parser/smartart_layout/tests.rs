@@ -457,3 +457,71 @@ fn a_walk_over_all_siblings_for_each_of_them_is_cut_short() {
     );
     assert!(draw(&data(&points, "", ""), &layout, None).is_none());
 }
+
+/// A curved connector is an arrow round the circle of its stated diameter,
+/// with the adjustments PowerPoint saves for a segmented cycle.
+#[test]
+fn a_curved_connector_is_an_arrow_round_its_circle() {
+    let drawn = |ends: &str| {
+        let constraint = |kind: &str, name: &str, from: &str, share: f64| {
+            format!(
+                "<dgm:constr type=\"{kind}\" for=\"ch\" forName=\"{name}\" \
+                 refType=\"{from}\" fact=\"{share}\"/>"
+            )
+        };
+        let constraints = [
+            constraint("l", "a", "w", 0.5),
+            constraint("t", "a", "h", 0.08),
+            constraint("l", "b", "w", 0.92),
+            constraint("t", "b", "h", 0.5),
+            constraint("h", "arrow", "w", 0.08),
+            constraint("diam", "arrow", "w", 0.84),
+        ]
+        .concat();
+        let place = |name: &str| {
+            format!(
+                "<dgm:layoutNode name=\"{name}\"><dgm:alg type=\"sp\"/><dgm:shape/>\
+                 </dgm:layoutNode>"
+            )
+        };
+        let layout = definition(&format!(
+            "<dgm:alg type=\"composite\"><dgm:param type=\"ar\" val=\"1\"/></dgm:alg><dgm:shape/>\
+             <dgm:constrLst>{constraints}</dgm:constrLst>{}{}\
+             <dgm:layoutNode name=\"arrow\" styleLbl=\"sibTrans2D1\"><dgm:alg type=\"conn\">\
+             <dgm:param type=\"connRout\" val=\"curve\"/>\
+             <dgm:param type=\"srcNode\" val=\"a\"/><dgm:param type=\"dstNode\" val=\"b\"/>\
+             <dgm:param type=\"begPts\" val=\"tL\"/><dgm:param type=\"endPts\" val=\"tL\"/>{ends}\
+             </dgm:alg><dgm:shape type=\"conn\"/></dgm:layoutNode>",
+            place("a"),
+            place("b"),
+        ));
+        draw(&data(&[("1", "doc", "One")], "", ""), &layout, None).expect("a drawing")
+    };
+    let adjustments = |drawing: &str| -> Vec<i64> {
+        drawing
+            .split("fmla=\"val ")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].parse().unwrap())
+            .collect()
+    };
+    let forward = drawn("");
+    assert!(forward.contains("prst=\"circularArrow\""), "{forward}");
+    let [shaft, head, tip, start, wing] = adjustments(&forward)[..] else {
+        panic!("{forward}")
+    };
+    assert_eq!((shaft, wing), (5085, 5932));
+    // Half the breadth along the circle; the tip itself stands due east.
+    assert!((head - 327_400).abs() < 100, "{head}");
+    assert!((tip + head).rem_euclid(21_600_000) < 100, "{tip}");
+    assert!((start - 16_200_000).abs() < 100, "{start}");
+
+    let back =
+        drawn("<dgm:param type=\"begSty\" val=\"arr\"/><dgm:param type=\"endSty\" val=\"noArr\"/>");
+    assert!(back.contains("flipH=\"1\""), "{back}");
+    let mirrored = adjustments(&back);
+    assert!((mirrored[3] - 10_800_000).abs() < 100, "{back}");
+    assert!(
+        (mirrored[2] + mirrored[1] - 16_200_000).abs() < 100,
+        "{back}"
+    );
+}

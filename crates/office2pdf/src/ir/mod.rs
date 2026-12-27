@@ -1,9 +1,13 @@
 mod document;
+mod effects;
 mod elements;
+mod relief;
 mod style;
 
 pub use document::*;
+pub use effects::*;
 pub use elements::*;
+pub use relief::*;
 pub use style::*;
 
 /// Common interface for elements with position and dimensions.

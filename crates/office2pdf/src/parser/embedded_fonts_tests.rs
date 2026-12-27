@@ -745,3 +745,13 @@ mod integration {
         assert_eq!(family_name(&face).as_deref(), Some("Noto Sans SC"));
     }
 }
+
+/// A part is read no further than the room left for fonts, whatever length
+/// its ZIP entry states.
+#[test]
+fn a_font_part_larger_than_the_room_left_is_not_read() {
+    assert_eq!(read_within(&b"font"[..], 4).as_deref(), Some(&b"font"[..]));
+    assert!(read_within(&b"font!"[..], 4).is_none());
+    // Endless, so reading it all would never return.
+    assert!(read_within(std::io::repeat(0), 1 << 20).is_none());
+}

@@ -277,7 +277,6 @@ fn test_shape_rotation_codegen() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -306,7 +305,6 @@ fn shape_rotation_keeps_the_declared_box_center_as_its_pivot() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -341,7 +339,6 @@ fn test_shape_opacity_codegen() {
                 opacity: Some(0.5),
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -369,7 +366,6 @@ fn test_shape_rotation_and_opacity_codegen() {
                 opacity: Some(0.75),
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -459,7 +455,6 @@ fn test_line_arrowhead_uses_place_overlay() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -503,7 +498,6 @@ fn test_polyline_segments_use_place_overlay() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);
@@ -554,7 +548,6 @@ fn test_rotated_polyline_pre_rotates_points_without_typst_rotate_wrapper() {
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
         }],
     )]);

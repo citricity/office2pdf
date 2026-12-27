@@ -22,11 +22,11 @@
 use std::fmt::Write as _;
 
 use super::chart_cache::{ReferencedCell, referenced_cells};
-use crate::ir::ChartExClassic;
+use crate::ir::{ChartExClassic, ChartExPlot};
 
 #[path = "xlsx_chartex_plots.rs"]
 mod plots;
-pub(super) use plots::chartex_ex_plot;
+use plots::chartex_ex_plot;
 
 /// A parsed XML element: local name, attributes, own text, children.
 #[derive(Default, Debug)]
@@ -46,6 +46,25 @@ impl Node {
     }
     fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|child| child.name == name)
+    }
+    fn child_mut(&mut self, name: &str) -> Option<&mut Node> {
+        self.children.iter_mut().find(|child| child.name == name)
+    }
+    /// An element that states nothing but its children.
+    fn holding(name: &str, children: Vec<Node>) -> Node {
+        Node {
+            name: name.to_string(),
+            children,
+            ..Node::default()
+        }
+    }
+    fn copy(&self) -> Node {
+        Node {
+            name: self.name.clone(),
+            attrs: self.attrs.clone(),
+            text: self.text.clone(),
+            children: self.children.iter().map(Node::copy).collect(),
+        }
     }
     fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
         self.children.iter().filter(move |child| child.name == name)
@@ -625,13 +644,134 @@ fn read_axes(plot_area: &Node, book: &umya_spreadsheet::Spreadsheet) -> Axes {
     axes
 }
 
+/// Read a chartEx part as a chart the renderer draws: the `c:chartSpace` that
+/// stands for it, and what goes over or beside that. `None` for a layout
+/// neither module knows.
+///
+/// `style` is the part's related chart style (`cs:chartStyle`). PowerPoint
+/// takes from it what the part leaves unstyled; without one, the constants
+/// below hold what Excel prints.
+pub(in crate::parser) fn read_extended_chart(
+    xml: &str,
+    style: Option<&str>,
+    book: &umya_spreadsheet::Spreadsheet,
+) -> Option<(String, ChartExPlot)> {
+    let mut root: Node = parse_tree(xml)?;
+    if let Some(style) = style.and_then(parse_tree) {
+        apply_chart_style(&mut root, &style);
+    }
+    chartex_as_chart_xml(&root, book)
+        .map(|(chart, classic)| (chart, ChartExPlot::Classic(classic)))
+        .or_else(|| chartex_ex_plot(&root, book))
+}
+
+/// The size a chart style (`cs:chartStyle`) prints data labels at, in points.
+pub(in crate::parser) fn style_label_pt(style: &str) -> Option<f64> {
+    parse_tree(style)?
+        .path(&["dataLabel", "defRPr"])?
+        .attr("sz")?
+        .parse::<f64>()
+        .ok()
+        .map(|size| size / 100.0)
+        .filter(|size| (1.0..=400.0).contains(size))
+}
+
+/// Write what `style` gives each part of a chartEx tree into the parts that
+/// state nothing of the kind themselves.
+fn apply_chart_style(root: &mut Node, style: &Node) {
+    let text_of_part = |name: &str| -> Option<Node> {
+        let part: &Node = style.child(name)?;
+        let mut run: Node = Node {
+            name: "endParaRPr".to_string(),
+            ..part.child("defRPr")?.copy()
+        };
+        let color: Vec<Node> = part
+            .child("fontRef")?
+            .children
+            .iter()
+            .map(Node::copy)
+            .collect();
+        if !color.is_empty()
+            && !run
+                .children
+                .iter()
+                .any(|child| child.name.ends_with("Fill"))
+        {
+            run.children.push(Node::holding("solidFill", color));
+        }
+        // A title reads its paragraph's defaults, everything else the end mark.
+        let defaults: Node = Node {
+            name: "defRPr".to_string(),
+            ..run.copy()
+        };
+        Some(Node::holding(
+            "txPr",
+            vec![Node::holding(
+                "p",
+                vec![Node::holding("pPr", vec![defaults]), run],
+            )],
+        ))
+    };
+    let give = |node: &mut Node, name: &str| {
+        if node.child("txPr").is_none()
+            && let Some(text) = text_of_part(name)
+        {
+            node.children.push(text);
+        }
+    };
+    // The style's own chart area does not reach a slide: one the part leaves
+    // unstated shows the slide through.
+    if root.child("spPr").is_none() {
+        root.children.push(Node::holding(
+            "spPr",
+            vec![
+                Node::holding("noFill", Vec::new()),
+                Node::holding("ln", vec![Node::holding("noFill", Vec::new())]),
+            ],
+        ));
+    }
+    let Some(chart) = root.child_mut("chart") else {
+        return;
+    };
+    for part in &mut chart.children {
+        match part.name.as_str() {
+            "title" => give(part, "title"),
+            "legend" => give(part, "legend"),
+            "plotArea" => {
+                for part in &mut part.children {
+                    match part.name.as_str() {
+                        "axis" => {
+                            let categories: bool = part.child("catScaling").is_some();
+                            give(
+                                part,
+                                if categories {
+                                    "categoryAxis"
+                                } else {
+                                    "valueAxis"
+                                },
+                            );
+                        }
+                        "plotAreaRegion" => part
+                            .children
+                            .iter_mut()
+                            .flat_map(|series| &mut series.children)
+                            .filter(|part| part.name == "dataLabels")
+                            .for_each(|labels| give(labels, "dataLabel")),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The `c:chartSpace` a chartEx part draws as, or `None` for a layout this
 /// does not translate.
-pub(super) fn chartex_as_chart_xml(
-    xml: &str,
+fn chartex_as_chart_xml(
+    root: &Node,
     book: &umya_spreadsheet::Spreadsheet,
 ) -> Option<(String, ChartExClassic)> {
-    let root = parse_tree(xml)?;
     if root.name != "chartSpace" {
         return None;
     }
@@ -1051,7 +1191,7 @@ pub(super) fn chartex_as_chart_xml(
     out.push_str("</c:plotArea>");
     out.push_str(&legend);
     out.push_str(r#"<c:plotVisOnly val="1"/></c:chart>"#);
-    out.push_str(&chart_area_xml(&root));
+    out.push_str(&chart_area_xml(root));
     out.push_str("</c:chartSpace>");
     Some((out, classic))
 }

@@ -57,14 +57,19 @@ mod line_ends;
 mod lists;
 #[path = "typst_gen_path_gradients.rs"]
 mod path_gradients;
+#[path = "pptx_directions.rs"]
+mod pptx_directions;
 #[path = "pptx_fonts.rs"]
 mod pptx_fonts;
+pub(crate) use pptx_fonts::slide_font_stand_ins;
 #[path = "pptx_line_breaks.rs"]
 mod pptx_line_breaks;
 #[path = "pptx_table_layout.rs"]
 mod pptx_table_layout;
 #[path = "pptx_text_layout.rs"]
 mod pptx_text_layout;
+#[path = "typst_gen_printed_patterns.rs"]
+mod printed_patterns;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -885,7 +890,7 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
         generate_page_sequence(doc, &alignment_plan, &mut out, &mut ctx, options)
     })?;
     if doc.pages.iter().any(|page| matches!(page, Page::Fixed(_)))
-        && ["o2p-pptx-body(", "o2p-pptx-table("]
+        && ["o2p-pptx-body(", "o2p-pptx-table(", "o2p-math-grid("]
             .iter()
             .any(|call| out[layout_functions_at..].contains(call))
     {
@@ -1879,6 +1884,7 @@ fn generate_fixed_page(
         );
     }
     out.push('\n');
+    let _ = writeln!(out, "#metadata(\"{}\")", super::symbol_text::MARKER);
 
     let occluding_images: Vec<(usize, &FixedElement)> = page
         .elements
@@ -3510,14 +3516,18 @@ fn generate_fixed_element(
         FixedElementKind::Chart(chart) => {
             // A slide chart is laid out at its `<p:graphicFrame>` extent, the
             // way every other fixed element already honours its own.
-            generate_chart_in(out, chart, Some((elem.width, elem.height)));
-            write_chart_user_pictures(out, chart, (elem.width, elem.height), ctx);
+            let chart = pptx_fonts::chart_in_printed_fonts(chart);
+            generate_chart_in(out, &chart, Some((elem.width, elem.height)));
+            write_chart_user_pictures(out, &chart, (elem.width, elem.height), ctx);
         }
         FixedElementKind::Projected(projected) => {
             projection::write_projected(out, projected, ctx)?;
         }
         FixedElementKind::Warped(warped) => {
             projection::write_warped(out, warped, ctx)?;
+        }
+        FixedElementKind::Effected(effected) => {
+            projection::write_effected(out, effected, (elem.width, elem.height), ctx)?;
         }
     }
 
@@ -3633,6 +3643,24 @@ fn write_text_box_frame_open(
     }
 }
 
+/// Keep text a tenth of a degree off an exact diagonal, on its steeper side.
+///
+/// Viewers built on MuPDF run a font's hinting program for turned text too,
+/// and the programs of Calibri and Carlito go wrong at 45 degrees and just
+/// short of it: their glyphs fill the page. The turn moves the end of a line of
+/// 200 points by a third of a point.
+fn off_the_diagonal(degrees: f64) -> f64 {
+    const NUDGE_DEG: f64 = 0.1;
+    let past: f64 = degrees.rem_euclid(180.0);
+    if (past - 45.0).abs() < NUDGE_DEG {
+        degrees - past + 45.0 + NUDGE_DEG
+    } else if (past - 135.0).abs() < NUDGE_DEG {
+        degrees - past + 135.0 - NUDGE_DEG
+    } else {
+        degrees
+    }
+}
+
 fn generate_fixed_text_box(
     out: &mut String,
     elem: &FixedElement,
@@ -3653,6 +3681,12 @@ fn generate_fixed_text_box(
     // the region is unaffected: the shift is exactly what `origin: center`
     // resolved to there.
     if let Some(rotation) = text_box.shape_rotation_deg.filter(|deg| *deg != 0.0) {
+        let rotation: f64 = if text_box.powerpoint.is_some() {
+            let within: f64 = text_box.text_rotation_deg.unwrap_or(0.0);
+            off_the_diagonal(rotation + within) - within
+        } else {
+            rotation
+        };
         let mut inner: TextBoxData = text_box.clone();
         inner.shape_rotation_deg = None;
         let (dx, dy): (f64, f64) = centre_pivot_shift(
@@ -8556,9 +8590,10 @@ fn format_insets(insets: &Insets) -> String {
 fn border_line_style_to_typst(style: BorderLineStyle) -> &'static str {
     match style {
         BorderLineStyle::Solid => "solid",
-        BorderLineStyle::Dashed | BorderLineStyle::SystemDash | BorderLineStyle::LargeDash => {
-            "dashed"
-        }
+        BorderLineStyle::Dashed
+        | BorderLineStyle::SystemDash
+        | BorderLineStyle::LargeDash
+        | BorderLineStyle::Custom(_) => "dashed",
         BorderLineStyle::Dotted | BorderLineStyle::SystemDot => "dotted",
         BorderLineStyle::DashDot
         | BorderLineStyle::DashDotDot

@@ -1,4 +1,4 @@
-use crate::parser::xml_util::{HiddenGroups, OOXML_XML_VERSION};
+use crate::parser::xml_util::{OOXML_XML_VERSION, OpenGroups};
 use quick_xml::Reader;
 /// SmartArt diagram parser for PPTX files.
 ///
@@ -248,7 +248,7 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
     let mut in_gf_xfrm = false;
     // `<p:cNvPr hidden="1">`: PowerPoint prints no such diagram.
     let mut hidden = false;
-    let mut groups = HiddenGroups::default();
+    let mut groups = OpenGroups::default();
 
     loop {
         match reader.read_event() {
@@ -331,11 +331,12 @@ pub(crate) fn scan_smartart_refs(slide_xml: &str) -> Vec<SmartArtRef> {
                         };
                         // r:dm is the data model relationship
                         if let Some(data_rid) = rid(b"dm") {
+                            let [x, y, cx, cy] = groups.place([gf_x, gf_y, gf_cx, gf_cy]);
                             refs.push(SmartArtRef {
-                                x: gf_x,
-                                y: gf_y,
-                                cx: gf_cx,
-                                cy: gf_cy,
+                                x,
+                                y,
+                                cx,
+                                cy,
                                 data_rid,
                                 layout_rid: rid(b"lo"),
                                 quick_style_rid: rid(b"qs"),

@@ -352,6 +352,14 @@ fn extract_guid_from_font_path(path: &str) -> Option<String> {
     }
 }
 
+/// All of `file`, unless it holds more than `room` bytes: the length a ZIP
+/// states for a part need not be the one it unpacks to.
+fn read_within(file: impl Read, room: usize) -> Option<Vec<u8>> {
+    let mut data: Vec<u8> = Vec::new();
+    file.take(room as u64 + 1).read_to_end(&mut data).ok()?;
+    (data.len() <= room).then_some(data)
+}
+
 fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
     let mut archive = crate::parser::open_zip(data).ok()?;
 
@@ -377,7 +385,11 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
     };
     let rels = crate::parser::xml_util::parse_rels_id_target(&rels_xml);
 
+    // Every face is held unpacked, and one part need not be there twice.
+    const MAX_FACES_LEN: usize = 256 << 20;
     let mut faces = Vec::new();
+    let mut faces_len: usize = 0;
+    let mut used_parts = std::collections::HashSet::new();
 
     for entry in &font_entries {
         for variant in &entry.variants {
@@ -391,30 +403,33 @@ fn extract_pptx_font_data(data: &[u8]) -> Option<EmbeddedFontData> {
             } else {
                 format!("ppt/{target}")
             };
-
-            // Extract GUID from filename
-            let Some(guid_str) = extract_guid_from_font_path(&font_zip_path) else {
+            let room: usize = MAX_FACES_LEN.saturating_sub(faces_len);
+            if room == 0 || !used_parts.insert(font_zip_path.clone()) {
                 continue;
-            };
-            let Some(key) = parse_guid_to_bytes(&guid_str) else {
-                continue;
-            };
-
-            // Read font data from ZIP
-            let mut font_data = Vec::new();
-            {
-                let mut file = match archive.by_name(&font_zip_path) {
-                    Ok(f) => f,
-                    Err(_) => continue,
-                };
-                if file.read_to_end(&mut font_data).is_err() {
-                    continue;
-                }
             }
 
-            // Deobfuscate
-            deobfuscate_font_data(&mut font_data, &key);
+            // Read font data from ZIP
+            let Some(mut font_data) = archive
+                .by_name(&font_zip_path)
+                .ok()
+                .and_then(|file| read_within(file, room))
+            else {
+                continue;
+            };
 
+            // PowerPoint's own fonts are Embedded OpenType. Others name the
+            // part after the key it is obfuscated with, as Word does.
+            if let Some(font) = super::eot_font::font_from_eot(&font_data) {
+                font_data = font;
+            } else {
+                let guid = extract_guid_from_font_path(&font_zip_path);
+                let Some(key) = guid.and_then(|guid| parse_guid_to_bytes(&guid)) else {
+                    continue;
+                };
+                deobfuscate_font_data(&mut font_data, &key);
+            }
+
+            faces_len += font_data.len();
             faces.push(deobfuscated_face(
                 font_data,
                 &entry.typeface,

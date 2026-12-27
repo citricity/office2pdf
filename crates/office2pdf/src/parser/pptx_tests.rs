@@ -550,6 +550,9 @@ mod placeholder_geometry_tests;
 #[path = "pptx_placeholder_style_tests.rs"]
 mod placeholder_style_tests;
 
+#[path = "pptx_effects_tests.rs"]
+mod effects_tests;
+
 #[path = "pptx_background_ref_tests.rs"]
 mod background_ref_tests;
 
@@ -622,3 +625,6 @@ fn test_presentation_without_language_has_none() {
     let (doc, _warnings) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
     assert_eq!(doc.styles.default_language, None);
 }
+
+#[path = "pptx_hostile_tests.rs"]
+mod hostile_tests;

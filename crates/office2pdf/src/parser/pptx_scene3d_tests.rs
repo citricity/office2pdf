@@ -170,3 +170,240 @@ fn a_shape_turned_edge_on_or_absurdly_deep_stays_finite() {
         }));
     }
 }
+
+fn front(xml: &str, fill: Color) -> Color {
+    *fills(&show_scene(vec![rectangle(fill)], &scene(xml), FRAME))
+        .last()
+        .unwrap()
+}
+
+#[track_caller]
+fn assert_color(actual: Color, expected: (u8, u8, u8)) {
+    let near = |a: u8, b: u8| a.abs_diff(b) <= 9;
+    assert!(
+        near(actual.r, expected.0) && near(actual.g, expected.1) && near(actual.b, expected.2),
+        "{actual:?} is not {expected:?}"
+    );
+}
+
+const PALE: Color = Color {
+    r: 0xA0,
+    g: 0xC0,
+    b: 0xE0,
+};
+
+/// The colours PowerPoint prints for a pale front: a rig keeps its place while
+/// an ordinary camera goes round the shape, and follows a legacy camera.
+#[test]
+fn a_turned_front_is_lit_from_where_its_camera_leaves_the_lights() {
+    for (camera, turn, rig, revolution, expected) in [
+        (
+            "orthographicFront",
+            (0, 300, 0),
+            "threePt",
+            0,
+            (0xA8, 0xCA, 0xEA),
+        ),
+        (
+            "orthographicFront",
+            (0, 225, 0),
+            "twoPt",
+            90,
+            (0x2A, 0x31, 0x38),
+        ),
+        (
+            "orthographicFront",
+            (20, 330, 0),
+            "threePt",
+            120,
+            (0xDB, 0xF9, 0xFF),
+        ),
+        (
+            "legacyObliqueFront",
+            (0, 300, 0),
+            "twoPt",
+            0,
+            (0x3D, 0x48, 0x54),
+        ),
+        (
+            "legacyObliqueBottomRight",
+            (0, 10, 20),
+            "threePt",
+            0,
+            (0xDF, 0xFF, 0xFF),
+        ),
+    ] {
+        let (lat, lon, rev) = turn;
+        let xml = format!(
+            r#"<x><a:scene3d><a:camera prst="{camera}"><a:rot lat="{}" lon="{}" rev="{}"/></a:camera><a:lightRig rig="{rig}" dir="t"><a:rot lat="0" lon="0" rev="{}"/></a:lightRig></a:scene3d></x>"#,
+            lat * 60_000,
+            lon * 60_000,
+            rev * 60_000,
+            revolution * 60_000,
+        );
+        assert_color(front(&xml, PALE), expected);
+    }
+}
+
+#[test]
+fn a_material_changes_the_light() {
+    let lit = |material: &str| {
+        let xml = format!(
+            r#"<x><a:scene3d><a:camera prst="orthographicFront"><a:rot lat="19800000" lon="0" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d prstMaterial="{material}"/></x>"#
+        );
+        front(&xml, Color::new(0x60, 0x60, 0x60)).r
+    };
+    assert_color(Color::new(lit("warmMatte"), 0, 0), (0x99, 0, 0));
+    assert_eq!(lit("matte"), 100);
+    assert!(lit("metal") > lit("plastic") && lit("plastic") > 0x99);
+}
+
+/// A bevel is drawn with the finished shape, which then is not lit here.
+#[test]
+fn a_bevel_becomes_a_relief_only_where_the_shape_faces_the_viewer() {
+    let solid = r#"<a:sp3d contourW="12700"><a:bevelT w="127000" prst="angle"/><a:contourClr><a:srgbClr val="804000"/></a:contourClr></a:sp3d>"#;
+    let facing = scene(&format!("<x>{solid}</x>"));
+    let relief = facing.relief().unwrap();
+    let bevel = relief.bevel.unwrap();
+    assert_eq!((bevel.width, bevel.height), (10.0, 6.0));
+    assert_eq!(bevel.shape, BevelShape::Angle);
+    assert_eq!(relief.contour, Some((1.0, [0x80, 0x40, 0])));
+    let shown = show_scene(vec![rectangle(PALE)], &facing, FRAME);
+    assert_eq!(fills(&shown), vec![PALE]);
+
+    let turned = scene(&format!(
+        r#"<x><a:scene3d><a:camera prst="isometricRightUp"/></a:scene3d>{solid}</x>"#
+    ));
+    assert!(turned.relief().is_none());
+}
+
+#[test]
+fn a_wire_frame_draws_edges_and_no_faces() {
+    let wires = |depth: i64| {
+        let scene = scene(&format!(
+            r#"<x><a:scene3d><a:camera prst="obliqueTopLeft"/><a:lightRig rig="twoPt" dir="t"/></a:scene3d><a:sp3d extrusionH="{depth}" prstMaterial="legacyWireframe"/></x>"#
+        ));
+        let shown = show_scene(vec![rectangle(PALE)], &scene, FRAME);
+        assert_eq!(shown.len(), 1);
+        match &shown[0].kind {
+            FixedElementKind::Shape(Shape {
+                kind: ShapeKind::Path { subpaths },
+                fill: None,
+                ..
+            }) => subpaths.len(),
+            kind => panic!("unexpected {kind:?}"),
+        }
+    };
+    assert_eq!(wires(914_400), 6);
+    assert_eq!(wires(0), 1);
+}
+
+fn letters(xml: &str) -> Option<Relief> {
+    let element = FixedElement {
+        x: 0.0,
+        y: 0.0,
+        width: 200.0,
+        height: 50.0,
+        kind: FixedElementKind::TextBox(TextBoxData {
+            content: vec![Block::Paragraph(Paragraph {
+                style: ParagraphStyle::default(),
+                runs: vec![Run {
+                    text: "Solid".to_string(),
+                    style: TextStyle::default(),
+                    href: None,
+                    footnote: None,
+                    inline_box: None,
+                }],
+            })],
+            padding: Insets::default(),
+            vertical_align: TextBoxVerticalAlign::Top,
+            fill: None,
+            opacity: None,
+            stroke: None,
+            shape_kind: None,
+            no_wrap: false,
+            auto_fit: false,
+            text_rotation_deg: None,
+            shape_rotation_deg: None,
+            powerpoint: None,
+        }),
+    };
+    let shown = show_text_scene(vec![element], &scene(xml)).remove(0);
+    let element = match shown.kind {
+        FixedElementKind::Projected(projected) => projected.element,
+        kind => FixedElement { kind, ..shown },
+    };
+    let FixedElementKind::TextBox(text_box) = element.kind else {
+        panic!("no text box");
+    };
+    let Some(Block::Paragraph(paragraph)) = text_box.content.first() else {
+        panic!("no paragraph");
+    };
+    let effects = paragraph.runs[0].style.effects.clone();
+    effects.and_then(|effects| effects.relief)
+}
+
+#[test]
+fn letters_are_solid_only_where_that_can_be_seen() {
+    let camera = |lat: i64| {
+        format!(
+            r#"<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="{}" lon="0" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#,
+            lat * 60_000
+        )
+    };
+    let deep = r#"<a:sp3d extrusionH="127000"/>"#;
+    let relief = letters(&format!("<x>{}{deep}</x>", camera(30))).unwrap();
+    // Ten points back show five up; the letters are laid out before the
+    // camera squeezes them to 0.87 of their height.
+    let (x, y) = relief.depth.unwrap().shift;
+    assert!(x.abs() < 0.01 && (y + 5.0 / 0.866).abs() < 0.05, "{x} {y}");
+    assert!(letters(&format!("<x>{}{deep}</x>", camera(0))).is_none());
+    assert!(letters(&format!("<x>{}</x>", camera(30))).is_none());
+    let bevelled = letters(&format!("<x>{}<a:sp3d><a:bevelT/></a:sp3d></x>", camera(0)));
+    assert!(bevelled.unwrap().bevel.is_some());
+}
+
+/// A rig that states no turn of its own is turned by the side it stands on.
+#[test]
+fn a_rig_stands_on_the_side_it_names() {
+    let lit = |rig: &str| {
+        let xml = format!(
+            r#"<x><a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="19800000" rev="0"/></a:camera><a:lightRig rig="harsh" {rig}</a:lightRig></a:scene3d></x>"#
+        );
+        front(&xml, PALE)
+    };
+    let turned = |degrees: i64| {
+        lit(&format!(
+            r#"dir="t"><a:rot lat="0" lon="0" rev="{}"/>"#,
+            degrees * 60_000
+        ))
+    };
+    assert_eq!(lit(r#"dir="r">"#), turned(90));
+    assert_eq!(lit(r#"dir="bl">"#), turned(225));
+    assert_eq!(lit(r#"dir="t">"#), turned(0));
+    assert_eq!(
+        lit(r#"dir="r"><a:rot lat="0" lon="0" rev="0"/>"#),
+        turned(0)
+    );
+}
+
+/// A shape with any thickness has no soft edge and no inner shadow; one that
+/// only stands before a camera has both.
+#[test]
+fn a_solid_shape_loses_the_effects_on_its_front() {
+    let softened = |solid: &str| {
+        let mut effects = Effects {
+            soft_edge: Some(5.0),
+            ..Effects::default()
+        };
+        scene(&format!(
+            r#"<x><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>{solid}</x>"#
+        ))
+        .limit(&mut effects);
+        effects.soft_edge.is_some()
+    };
+    assert!(softened(""));
+    assert!(softened(r#"<a:sp3d prstMaterial="matte"></a:sp3d>"#));
+    assert!(!softened(r#"<a:sp3d><a:bevelT w="25400"/></a:sp3d>"#));
+    assert!(!softened(r#"<a:sp3d extrusionH="50800"></a:sp3d>"#));
+}

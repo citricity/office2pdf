@@ -240,6 +240,22 @@ fn tint_endpoints_preserve_input_or_produce_white() {
     }
 }
 
+/// Saturation goes past full and the channels are clipped instead. PowerPoint
+/// printed this colour as (0, 189, 251), and a clipped saturation leaves the
+/// shaded (0, 168, 214) as it is.
+#[test]
+fn saturation_is_not_clipped_at_full() {
+    let out = apply_color_transforms(
+        Color::new(0x00, 0xAD, 0xDC),
+        &[ColorTransform::Shade(0.94), ColorTransform::SatMod(1.35)],
+    );
+    assert_eq!(out.r, 0);
+    assert!(
+        out.g.abs_diff(189) <= 1 && out.b.abs_diff(251) <= 1,
+        "{out:?}"
+    );
+}
+
 #[test]
 fn shade_scales_in_linear_light_not_on_srgb_bytes() {
     // accent1 #4472C4 shaded 50% is #2F528F in PowerPoint (issue #667). Scaling

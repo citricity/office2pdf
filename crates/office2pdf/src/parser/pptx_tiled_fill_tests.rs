@@ -1,3 +1,7 @@
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
+use super::super::shapes::parse_src_rect;
 use super::*;
 
 /// A 60 by 40 picture in four colours, as a PNG that may state a density.
@@ -28,7 +32,17 @@ fn quarters(density: Option<f64>) -> Vec<u8> {
 }
 
 fn tile(xml: &str) -> (PictureTile, Option<ImageCrop>) {
-    background_tile(&format!("<p:bg><p:bgPr>{xml}</p:bgPr></p:bg>")).unwrap()
+    let mut reader: Reader<&[u8]> = Reader::from_str(xml);
+    let mut crop: Option<ImageCrop> = None;
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Empty(ref element) if element.local_name().as_ref() == b"srcRect" => {
+                crop = parse_src_rect(element);
+            }
+            Event::Empty(ref element) => return (read_tile(element), crop),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// The colour at a point of a 200 by 130 box.
@@ -93,4 +107,19 @@ fn hostile_tiles_are_refused_or_bounded() {
         stated_density(b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffabcd"),
         (96.0, 96.0)
     );
+}
+
+#[test]
+fn a_dense_picture_is_thinned_out_before_it_repeats() {
+    // One pixel black, one white: at 400 to the inch two make one printed.
+    let checks = image::RgbImage::from_fn(200, 200, |x, _| {
+        image::Rgb([if x % 2 == 0 { 0 } else { 255 }; 3])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    checks.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let (tile, _) = tile(r#"<a:tile sx="24000" sy="24000"/>"#);
+    let filled = repeat_picture(&out.into_inner(), None, &tile, (72.0, 72.0)).unwrap();
+    let filled = image::load_from_memory(&filled).unwrap().into_rgb8();
+    let [grey, ..] = filled.get_pixel(50, 50).0;
+    assert!((100..156).contains(&grey), "{grey}");
 }

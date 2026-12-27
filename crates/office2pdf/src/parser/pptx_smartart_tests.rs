@@ -407,6 +407,36 @@ fn a_diagram_without_cached_shapes_is_laid_out_from_its_definition() {
     }
 }
 
+/// Another program can rewrite a deck, drop the text of a diagram's data and
+/// leave the shapes PowerPoint cached. PowerPoint prints from the data.
+#[test]
+fn cached_text_the_data_has_lost_is_not_drawn() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let cached = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Cached</a:t></a:r></a:p></dsp:txBody></dsp:sp>"#,
+    );
+    let shows_cached = |data_xml: &str| {
+        parse_page(&build_test_pptx_with_diagram_parts(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_xml(std::slice::from_ref(&frame)),
+            "rId5",
+            data_xml,
+            &[
+                ("rId99", "layout1.xml", ROW_LAYOUT.as_bytes()),
+                ("rId50", "drawing1.xml", cached.as_bytes()),
+            ],
+        ))
+        .elements
+        .iter()
+        .any(|element| text_of(element).contains("Cached"))
+    };
+    let data = data_with_drawing(&["One"], "rId50");
+    assert!(shows_cached(&data));
+    let emptied = data.replace(">One<", "><").replace(">Root<", "><");
+    assert!(!shows_cached(&emptied));
+}
+
 #[test]
 fn a_diagram_keeps_its_place_in_the_stacking_order() {
     let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
@@ -471,6 +501,40 @@ fn a_hidden_diagram_is_left_out() {
     assert_eq!(smartart::scan_smartart_refs(&(hidden + &frame)).len(), 1);
 }
 
+/// A group places the diagrams and charts in it, and each is laid out in the
+/// size that gives its frame.
+#[test]
+fn a_group_places_the_diagram_in_it() {
+    let frame = make_smartart_graphic_frame(1_000_000, 500_000, 2_000_000, 1_000_000, "rId5");
+    let grouped = |inner: &str| {
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="3000000" y="2000000"/><a:ext cx="4000000" cy="500000"/><a:chOff x="1000000" y="0"/><a:chExt cx="8000000" cy="1000000"/></a:xfrm></p:grpSpPr>{inner}</p:grpSp>"#
+        )
+    };
+    let place = |xml: &str| {
+        let refs = smartart::scan_smartart_refs(xml);
+        (refs[0].x, refs[0].y, refs[0].cx, refs[0].cy)
+    };
+    assert_eq!(place(&frame), (1_000_000, 500_000, 2_000_000, 1_000_000));
+    let once = grouped(&frame);
+    assert_eq!(place(&once), (3_000_000, 2_250_000, 1_000_000, 500_000));
+    assert_eq!(
+        place(&grouped(&once)),
+        (4_000_000, 3_125_000, 500_000, 250_000)
+    );
+    let chart = once.replace("<dgm:relIds", r#"<c:chart r:id="rId7"/><dgm:relIds"#);
+    let charts = super::package::scan_chart_refs(&chart);
+    assert_eq!(
+        (charts[0].x, charts[0].y, charts[0].cx, charts[0].cy),
+        (3_000_000, 2_250_000, 1_000_000, 500_000)
+    );
+    // What follows the group stands where it says.
+    assert_eq!(
+        smartart::scan_smartart_refs(&(once + &frame))[1].x,
+        1_000_000
+    );
+}
+
 /// The text rectangle saved for a shape is where its warp is fitted, and the
 /// options reach a diagram's text like any other.
 #[test]
@@ -505,4 +569,38 @@ fn warped_diagram_text_keeps_its_rectangle_and_the_options() {
         ..Default::default()
     };
     assert!(warped(&straight).is_empty());
+}
+
+/// A free form without a text rectangle leaves its text unwrapped at its
+/// corner, but a diagram says where the text of its shapes goes.
+#[test]
+fn text_of_a_drawn_diagram_shape_wraps_in_the_rectangle_saved_for_it() {
+    let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
+    let drawing = cached_drawing(
+        r#"<dsp:sp modelId="p"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom></dsp:spPr><dsp:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr sz="1200"/><a:t>Some words</a:t></a:r></a:p></dsp:txBody><dsp:txXfrm><a:off x="127000" y="254000"/><a:ext cx="635000" cy="381000"/></dsp:txXfrm></dsp:sp>"#,
+    );
+    let data = build_test_pptx_with_diagram_parts(
+        SLIDE_CX,
+        SLIDE_CY,
+        &make_slide_xml(&[frame]),
+        "rId5",
+        &data_with_drawing(&["Some words"], "rId50"),
+        &[("rId50", "drawing1.xml", drawing.as_bytes())],
+    );
+    let (doc, _) = PptxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the deck");
+    let element = first_fixed_page(&doc)
+        .elements
+        .iter()
+        .find(|element| match &element.kind {
+            FixedElementKind::TextBox(text_box) => !text_box.content.is_empty(),
+            _ => false,
+        })
+        .expect("the shape's text");
+    assert_eq!(
+        [element.x, element.y, element.width, element.height],
+        [10.0, 20.0, 50.0, 30.0]
+    );
+    assert!(!text_box_data(element).no_wrap);
 }

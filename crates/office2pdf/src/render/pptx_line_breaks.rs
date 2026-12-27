@@ -50,7 +50,7 @@ fn marks(language: LineLanguage) -> Option<Marks> {
             hanging: CHINESE_HANGING,
             opening: "([{（〔〈《「『【‘“",
         },
-        LineLanguage::Other => return None,
+        LineLanguage::RightToLeft | LineLanguage::Other => return None,
     })
 }
 

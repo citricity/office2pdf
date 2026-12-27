@@ -14,6 +14,17 @@ pub(super) enum Connector {
         breadth: f64,
         angle_deg: f64,
     },
+    /// An arrow round a circle, clockwise from `start_deg` to its tip.
+    Arc {
+        /// The box of the preset, which the head's outer corner touches.
+        frame: [f64; 4],
+        breadth: f64,
+        head_deg: f64,
+        start_deg: f64,
+        tip_deg: f64,
+        /// Mirrored left to right: the tip is at the connector's start.
+        reversed: bool,
+    },
     Path(Vec<[f64; 2]>),
 }
 
@@ -181,6 +192,66 @@ fn sites(rectangle: [f64; 4], names: Option<&str>) -> Vec<([f64; 2], Side)> {
         .collect()
 }
 
+/// A curved arrow on the circle of the connector's stated diameter, clockwise
+/// from one shape's connection site to the other's.
+///
+/// The measures are those of PowerPoint's segmented cycle: a shaft of .6 of
+/// the arrow's breadth and a head of 1.4 of it, half as long as the breadth.
+fn arc(solver: &Solver<'_, '_>, index: usize) -> Option<Connector> {
+    let node = &solver.nodes[index];
+    let algorithm = &node.algorithm;
+    let reversed = match (algorithm.parameter("begSty"), algorithm.parameter("endSty")) {
+        (Some("arr"), Some("noArr")) => true,
+        (None | Some("noArr"), None | Some("arr")) => false,
+        _ => return None,
+    };
+    let radius = node.values[Kind::Diam as usize]? / 2.0;
+    let breadth = extent(&solver.nodes, index, 1);
+    let (from, to) = ends(solver, index)?;
+    let end = |shape: usize, sites: Option<&str>| {
+        let area = rectangle(solver, shape);
+        sites
+            .and_then(|names| site(area, names.split_whitespace().next()?))
+            .map_or(centre(area), |(at, _)| at)
+    };
+    let start = end(from, algorithm.parameter("begPts"));
+    let stop = end(to, algorithm.parameter("endPts"));
+    let half = [(stop[0] - start[0]) / 2.0, (stop[1] - start[1]) / 2.0];
+    let reach = half[0].hypot(half[1]);
+    if radius <= 0.0 || breadth <= 0.0 || reach <= 1.0e-6 {
+        return None;
+    }
+    // The centre lies to the right of the way from one to the other.
+    let away = (radius * radius - reach * reach).max(0.0).sqrt() / reach;
+    let middle = [
+        start[0] + half[0] - half[1] * away,
+        start[1] + half[1] + half[0] * away,
+    ];
+    let angle = |at: [f64; 2]| {
+        let across = at[0] - middle[0];
+        // A mirrored arrow turns the other way from the other side.
+        let across = if reversed { -across } else { across };
+        (at[1] - middle[1])
+            .atan2(across)
+            .to_degrees()
+            .rem_euclid(360.0)
+    };
+    let (start_deg, tip_deg) = if reversed {
+        (angle(stop), angle(start))
+    } else {
+        (angle(start), angle(stop))
+    };
+    let side = 2.0 * radius + 1.3 * breadth;
+    Some(Connector::Arc {
+        frame: [middle[0] - side / 2.0, middle[1] - side / 2.0, side, side],
+        breadth,
+        head_deg: (breadth / 2.0 / radius).to_degrees(),
+        start_deg,
+        tip_deg,
+        reversed,
+    })
+}
+
 pub(super) fn connector(solver: &Solver<'_, '_>, index: usize) -> Option<Connector> {
     let node = &solver.nodes[index];
     let algorithm = &node.algorithm;
@@ -236,6 +307,11 @@ pub(super) fn connector(solver: &Solver<'_, '_>, index: usize) -> Option<Connect
         };
         path.dedup_by(|a, b| (a[0] - b[0]).abs() < 1.0e-3 && (a[1] - b[1]).abs() < 1.0e-3);
         return (path.len() > 1).then_some(Connector::Path(path));
+    }
+    if algorithm.parameter("connRout") == Some("curve")
+        && let Some(arc) = arc(solver, index)
+    {
+        return Some(arc);
     }
     let [before, after] = paddings(node, clear);
     let length = clear - before - after;

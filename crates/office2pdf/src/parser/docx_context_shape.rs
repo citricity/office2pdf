@@ -235,7 +235,6 @@ impl ShapeBuilder {
                 opacity: self.fill_opacity,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             },
             width,
             height,

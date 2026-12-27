@@ -77,3 +77,56 @@ fn hostile_numbers_give_finite_lines() {
     assert!(warp_outline("textPlain", &[], (0.0, 10.0)).is_none());
     assert!(warp_outline("textPlain", &[], (f64::NAN, 10.0)).is_none());
 }
+
+fn track(preset: &str, adjustment: f64) -> Track {
+    match warp_outline(preset, &[("adj".to_string(), adjustment)], BOX) {
+        Some(WarpOutline::Courses(courses)) => courses.last().unwrap().track(0.0),
+        other => panic!("{preset}: {other:?}"),
+    }
+}
+
+/// PowerPoint takes an adjustment for the ellipse's own parameter, not for the
+/// direction of a ray, which differ in a box that is no square.
+#[test]
+fn a_track_starts_at_the_parameter_its_adjustment_states() {
+    let sixty = 60.0_f64.to_radians();
+    let up: Track = track("textArchUp", 240.0 * 60_000.0);
+    close(
+        up.at(0.0).0,
+        (200.0 - 200.0 * sixty.cos(), 100.0 - 100.0 * sixty.sin()),
+    );
+    let down: Track = track("textArchDown", 300.0 * 60_000.0);
+    close(
+        down.at(0.0).0,
+        (200.0 - 200.0 * sixty.cos(), 100.0 - 100.0 * sixty.sin()),
+    );
+}
+
+/// A circle that starts at the top ends at the foot, and is whole only when
+/// it starts at the left.
+#[test]
+fn a_circle_ends_as_far_below_as_it_starts_above() {
+    let half: Track = track("textCircle", 270.0 * 60_000.0);
+    close(half.at(0.0).0, (200.0, 0.0));
+    close(half.at(half.length() / 2.0).0, (400.0, 100.0));
+    close(half.at(half.length()).0, (200.0, 200.0));
+    let whole: Track = track("textCircle", 180.0 * 60_000.0);
+    assert!(whole.length() > 1.95 * half.length());
+}
+
+#[test]
+fn the_foot_of_a_button_mirrors_its_top() {
+    let foot: Track = track("textButton", 220.0 * 60_000.0);
+    let top: Track = track("textArchUp", 220.0 * 60_000.0);
+    let (upper, lower) = (top.at(0.0).0, foot.at(0.0).0);
+    close(lower, (upper.0, 200.0 - upper.1));
+    close(foot.at(foot.length() / 2.0).0, (200.0, 200.0));
+}
+
+#[test]
+fn a_poured_arch_below_hangs_between_its_rings() {
+    let (inner, outer) = band("textArchDownPour", &[("adj2", 50_000.0)]);
+    close(inner.at(0.5), (200.0, 150.0));
+    close(outer.at(0.5), (200.0, 200.0));
+    close(outer.at(0.0), (0.0, 100.0));
+}

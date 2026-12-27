@@ -1,3 +1,9 @@
+// `SystemTime::now()` panics on wasm32-unknown-unknown; web-time shims it there.
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_arch = "wasm32")]
+use web_time::{SystemTime, UNIX_EPOCH};
+
 /// Supported input document formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -342,6 +348,135 @@ impl Layout {
     }
 }
 
+/// What the date fields of a PPTX slide print.
+///
+/// PowerPoint keeps the text such a field last showed, but never prints it:
+/// its export writes the day and time of the export, in the format and
+/// language of the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub enum SlideDate {
+    /// The moment of the conversion (UTC), as PowerPoint does.
+    #[default]
+    Export,
+    /// The text saved in the file: the date it showed when last edited.
+    Stored,
+    /// A moment of the caller's choice, for output that does not depend on
+    /// the clock.
+    At(SlideMoment),
+}
+
+/// A day and time, as a clock on the wall shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+pub struct SlideMoment {
+    pub year: u16,
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+impl SlideMoment {
+    /// The present moment (UTC).
+    pub fn now() -> Self {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Self::from_unix_seconds(elapsed.as_secs())
+    }
+
+    /// The moment `seconds` after the start of 1970 (UTC).
+    pub fn from_unix_seconds(seconds: u64) -> Self {
+        // The last second of the year 9999, so that a year has four digits.
+        let seconds = seconds.min(253_402_300_799);
+        let (mut days, time) = (seconds / 86_400, seconds % 86_400);
+        let mut year: u16 = 1970;
+        while days >= u64::from(days_in_year(year)) {
+            days -= u64::from(days_in_year(year));
+            year += 1;
+        }
+        let mut month: u8 = 1;
+        while days >= u64::from(days_in_month(year, month)) {
+            days -= u64::from(days_in_month(year, month));
+            month += 1;
+        }
+        Self {
+            year,
+            month,
+            day: days as u8 + 1,
+            hour: (time / 3_600) as u8,
+            minute: (time / 60 % 60) as u8,
+            second: (time % 60) as u8,
+        }
+    }
+
+    /// Parse `2026-12-16` or `2026-12-16T18:53` with or without seconds.
+    fn parse(text: &str) -> Option<Self> {
+        let (date, time) = text
+            .split_once(['T', 't', ' '])
+            .unwrap_or((text, "00:00:00"));
+        let mut date = date.splitn(3, '-');
+        let mut time = time.splitn(3, ':');
+        let number = |part: Option<&str>| -> Option<u8> {
+            part.filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))?
+                .parse()
+                .ok()
+        };
+        let year = date
+            .next()
+            .filter(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))?;
+        let moment = Self {
+            year: year.parse().ok()?,
+            month: number(date.next())?,
+            day: number(date.next())?,
+            hour: number(time.next())?,
+            minute: number(time.next())?,
+            second: number(Some(time.next().unwrap_or("0")))?,
+        };
+        let is_valid = (1..=12).contains(&moment.month)
+            && (1..=days_in_month(moment.year, moment.month)).contains(&moment.day)
+            && moment.hour < 24
+            && moment.minute < 60
+            && moment.second < 60;
+        is_valid.then_some(moment)
+    }
+}
+
+fn days_in_year(year: u16) -> u16 {
+    337 + u16::from(days_in_month(year, 2))
+}
+
+fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+impl SlideDate {
+    /// Parse "export", "stored", or a moment such as `2026-12-16` or
+    /// `2026-12-16T18:53:00`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "export" => Ok(Self::Export),
+            "stored" => Ok(Self::Stored),
+            _ => SlideMoment::parse(s).map(Self::At).ok_or_else(|| {
+                format!(
+                    "unknown slide date: {s}; expected export, stored, or a date such as 2026-12-16 or 2026-12-16T18:53:00"
+                )
+            }),
+        }
+    }
+}
+
 /// Options controlling the conversion process.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -392,8 +527,9 @@ pub struct ConvertOptions {
     pub include_hidden_slides: bool,
     /// Print PPTX shapes, pictures, tables, charts and diagrams that are
     /// hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
-    /// everything a hidden group holds. Defaults to `false`: PowerPoint leaves
-    /// them out of its PDF export.
+    /// everything a hidden group holds, as well as the lines of a text that a
+    /// box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+    /// Defaults to `false`: PowerPoint leaves them out of its PDF export.
     pub include_hidden_objects: bool,
     /// Shrink PPTX text until it fits a box set to "Shrink text on overflow"
     /// for which the file saves no scale. Defaults to `false`: PowerPoint fits
@@ -405,6 +541,9 @@ pub struct ConvertOptions {
     /// office2pdf draws its outlines, with invisible text on top that can
     /// still be searched and copied.
     pub straighten_wordart: bool,
+    /// What the date fields of a PPTX slide print. Defaults to the moment of
+    /// the conversion, as PowerPoint's PDF export does; see [`SlideDate`].
+    pub slide_date: SlideDate,
     /// PDF/A level to enforce. If `None`, produces a standard PDF 1.7.
     pub pdf_standard: Option<PdfStandard>,
     /// Override paper size for the output PDF. If `None`, uses the source document's size.

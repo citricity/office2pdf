@@ -28,6 +28,19 @@ pub(super) fn fill_with_gradient(
     }
 }
 
+/// Take the `a:effectLst` whose start was just read; an empty one switches
+/// inherited effects off.
+pub(super) fn cast_effects(
+    style: &mut TextStyle,
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) {
+    style.effects = Some(Box::new(super::effects::read_effects(
+        reader, theme, color_map,
+    )));
+}
+
 /// `a:noFill`: only an outline, if anything, is drawn.
 pub(super) fn leave_unfilled(style: &mut TextStyle) {
     style.color = Some(style.color.unwrap_or(Color::black()));

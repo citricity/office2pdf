@@ -1,6 +1,5 @@
 use super::*;
-use crate::ir::{GradientFill, GradientStop};
-use crate::parser::units;
+use crate::ir::{Effects, GradientFill, GradientStop, LinearAxis};
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
 /// Parsed theme data from ppt/theme/theme1.xml.
@@ -14,6 +13,8 @@ pub(super) struct ThemeData {
     pub(super) major_font: Option<String>,
     /// Minor (body) font family name.
     pub(super) minor_font: Option<String>,
+    /// The fonts for other scripts, where text takes them as on a slide.
+    pub(super) script_fonts: Option<ThemeScriptFonts>,
     /// Raw XML of each `<a:fmtScheme>/<a:fillStyleLst>` entry, for
     /// `<p:bgRef>` idx 1-999 resolution.
     pub(super) fill_styles: Vec<String>,
@@ -208,6 +209,7 @@ pub(super) fn parse_master_text_styles(
     {
         run.font_family.clone_from(&theme.minor_font);
         run.east_asian_font_family = None;
+        run.script_fonts = None;
         run.color = text_color;
         run.color_alpha = None;
         run.glyph_fill = None;
@@ -294,16 +296,18 @@ pub(super) fn parse_color_from_start(
 pub(super) fn parse_theme_xml(xml: &str) -> ThemeData {
     let fonts = drawingml::parse_theme_font_scheme(xml);
     let trimmed = |face: String| face.trim().to_owned();
+    let line_entries: Vec<String> = extract_style_list_entries(xml, b"lnStyleLst");
     ThemeData {
         part: String::new(),
         colors: drawingml::parse_theme_color_scheme(xml),
         major_font: fonts.major_latin.map(trimmed).filter(|s| !s.is_empty()),
         minor_font: fonts.minor_latin.map(trimmed).filter(|s| !s.is_empty()),
+        script_fonts: None,
         fill_styles: extract_style_list_entries(xml, b"fillStyleLst"),
         bg_fill_styles: extract_style_list_entries(xml, b"bgFillStyleLst"),
         effect_styles: extract_style_list_entries(xml, b"effectStyleLst"),
         line_styles: extract_line_styles(xml),
-        line_style_paints: extract_style_list_entries(xml, b"lnStyleLst")
+        line_style_paints: line_entries
             .iter()
             .map(|entry| line_paint(entry).unwrap_or_default().to_string())
             .collect(),
@@ -324,6 +328,9 @@ pub(crate) struct ThemeLineStyle {
     /// and a shape taking such an entry through `<a:lnRef idx>` rounds its ends
     /// without naming a cap of its own (issue #1682).
     pub(crate) cap: Option<LineCap>,
+    /// The entry states no fill of any kind, as LibreOffice writes them: a
+    /// line that takes it is not drawn, whatever colour its reference holds.
+    pub(crate) unpainted: bool,
 }
 
 /// Extract each `<a:ln>` inside the theme `<a:lnStyleLst>`.
@@ -346,14 +353,14 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                             width_emu: line_width_attr(e),
                             join: None,
                             cap: crate::parser::drawingml::line_cap(e),
+                            unpainted: true,
                         });
                     }
                 }
                 name if in_list && depth == 1 => {
-                    if let Some(join) = drawingml_line_join(name)
-                        && let Some(style) = styles.last_mut()
-                    {
-                        style.join = Some(join);
+                    if let Some(style) = styles.last_mut() {
+                        style.join = drawingml_line_join(name).or(style.join);
+                        style.unpainted &= !name.ends_with(b"Fill");
                     }
                 }
                 _ => {}
@@ -363,12 +370,12 @@ fn extract_line_styles(xml: &str) -> Vec<ThemeLineStyle> {
                     width_emu: line_width_attr(e),
                     join: None,
                     cap: crate::parser::drawingml::line_cap(e),
+                    unpainted: true,
                 }),
                 name if depth == 1 => {
-                    if let Some(join) = drawingml_line_join(name)
-                        && let Some(style) = styles.last_mut()
-                    {
-                        style.join = Some(join);
+                    if let Some(style) = styles.last_mut() {
+                        style.join = drawingml_line_join(name).or(style.join);
+                        style.unpainted &= !name.ends_with(b"Fill");
                     }
                 }
                 _ => {}
@@ -465,37 +472,36 @@ fn extract_style_list_entries(xml: &str, list_tag: &[u8]) -> Vec<String> {
     entries
 }
 
-/// Parse the image relationship id of a `<p:bg><p:bgPr><a:blipFill>` picture
-/// background from a slide/layout/master XML.
-pub(super) fn parse_background_image_rid(xml: &str) -> Option<String> {
+/// The `<a:blipFill>` of a `<p:bg><p:bgPr>` picture background in a slide,
+/// layout or master, as written, if it names a picture.
+pub(super) fn parse_background_blip_fill(xml: &str) -> Option<&str> {
     let mut reader = Reader::from_str(xml);
-    let mut in_bg = false;
     let mut in_bg_pr = false;
-    let mut in_blip_fill = false;
+    let mut names_picture = false;
+    let mut from: Option<usize> = None;
 
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"bg" => in_bg = true,
-                b"bgPr" if in_bg => in_bg_pr = true,
-                b"blipFill" if in_bg_pr => in_blip_fill = true,
-                b"blip" if in_blip_fill => {
-                    return get_attr_str(e, b"r:embed");
+        let position = reader.buffer_position() as usize;
+        match reader.read_event().ok()? {
+            Event::Start(ref e) | Event::Empty(ref e) => match e.local_name().as_ref() {
+                b"spTree" => return None,
+                b"bgPr" => in_bg_pr = true,
+                b"blipFill" if in_bg_pr => from = Some(position),
+                b"blip" if from.is_some() => names_picture = get_attr_str(e, b"r:embed").is_some(),
+                _ => {}
+            },
+            Event::End(ref e) => match e.local_name().as_ref() {
+                b"bg" => return None,
+                b"blipFill" if from.is_some() => {
+                    let to = reader.buffer_position() as usize;
+                    return xml.get(from?..to).filter(|_| names_picture);
                 }
                 _ => {}
             },
-            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
-                b"bg" => return None,
-                b"bgPr" => in_bg_pr = false,
-                b"blipFill" => in_blip_fill = false,
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
+            Event::Eof => return None,
             _ => {}
         }
     }
-
-    None
 }
 
 /// Resolve a `<p:bg><p:bgRef idx="N">` background reference against the
@@ -722,12 +728,20 @@ fn gradient_path(element: &BytesStart<'_>) -> GradientPath {
 }
 
 /// Read `<a:fillToRect>` or `<a:tileRect>`, whose attributes are insets.
-fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>) {
-    let Some(path) = path else {
-        return;
-    };
+fn bound_gradient(
+    path: &mut Option<GradientPath>,
+    axis: &mut LinearAxis,
+    element: &BytesStart<'_>,
+) {
     let inset = |key: &[u8]| {
         (get_attr_i64(element, key).unwrap_or(0) as f64 / 100_000.0).clamp(-100.0, 100.0)
+    };
+    let is_tile: bool = element.local_name().as_ref() == b"tileRect";
+    let Some(path) = path else {
+        if is_tile {
+            axis.insets = [inset(b"l"), inset(b"t"), inset(b"r"), inset(b"b")];
+        }
+        return;
     };
     let edges: [f64; 4] = [
         inset(b"l"),
@@ -735,10 +749,60 @@ fn bound_gradient_path(path: &mut Option<GradientPath>, element: &BytesStart<'_>
         1.0 - inset(b"r"),
         1.0 - inset(b"b"),
     ];
-    if element.local_name().as_ref() == b"tileRect" {
+    if is_tile {
         path.bounds = edges;
     } else {
         path.focus = edges;
+    }
+}
+
+/// A gradient's stop, if its colour is known.
+fn gradient_stop(position: f64, paint: &ParsedColor) -> Option<GradientStop> {
+    Some(GradientStop {
+        position,
+        color: paint.color?,
+        alpha: paint.alpha.filter(|alpha| *alpha < 1.0),
+    })
+}
+
+/// A gradient as PowerPoint draws it. Of the stops at one position only the
+/// first counts, once the outermost ones reach the ends; two opaque colours at
+/// the very ends ease into each other.
+fn printed_gradient(
+    mut stops: Vec<GradientStop>,
+    angle: f64,
+    path: Option<GradientPath>,
+    axis: LinearAxis,
+) -> GradientFill {
+    let shares_position = |stops: &[GradientStop]| {
+        stops
+            .windows(2)
+            .any(|pair| pair[0].position == pair[1].position)
+    };
+    stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+    if shares_position(&stops) {
+        if let Some(last) = stops.last().cloned().filter(|stop| stop.position < 1.0) {
+            stops.push(GradientStop {
+                position: 1.0,
+                ..last
+            });
+        }
+        stops.dedup_by(|later, earlier| later.position == earlier.position);
+    }
+    let eased: bool = matches!(
+        stops.as_slice(),
+        [from, to] if from.position == 0.0
+            && to.position == 1.0
+            && from.alpha.is_none()
+            && to.alpha.is_none()
+    );
+    GradientFill {
+        stops,
+        angle,
+        path,
+        eased,
+        axis,
+        window: None,
     }
 }
 
@@ -759,6 +823,7 @@ pub(super) fn parse_background_gradient(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
 
     loop {
         match reader.read_event() {
@@ -775,14 +840,8 @@ pub(super) fn parse_background_gradient(
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) =
-                            parse_color_from_start(&mut reader, e, theme, color_map).color
-                        {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_start(&mut reader, e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     _ => {}
                 }
@@ -791,21 +850,19 @@ pub(super) fn parse_background_gradient(
                 let local = e.local_name();
                 match local.as_ref() {
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_empty(e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     b"path" if in_grad_fill => path = Some(gradient_path(e)),
                     b"fillToRect" | b"tileRect" if in_grad_fill => {
-                        bound_gradient_path(&mut path, e);
+                        bound_gradient(&mut path, &mut axis, e);
                     }
                     b"lin" if in_grad_fill => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -815,7 +872,7 @@ pub(super) fn parse_background_gradient(
                 match local.as_ref() {
                     b"bg" => {
                         if !stops.is_empty() {
-                            return Some(GradientFill { stops, angle, path });
+                            return Some(printed_gradient(stops, angle, path, axis));
                         }
                         return None;
                     }
@@ -847,6 +904,7 @@ pub(super) fn parse_shape_gradient_fill(
     let mut stops: Vec<GradientStop> = Vec::new();
     let mut angle: f64 = 0.0;
     let mut path: Option<GradientPath> = None;
+    let mut axis = LinearAxis::default();
     let mut depth: usize = 1;
 
     loop {
@@ -862,14 +920,8 @@ pub(super) fn parse_shape_gradient_fill(
                         current_pos = get_attr_i64(e, b"pos").unwrap_or(0) as f64 / 100_000.0;
                     }
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) =
-                            parse_color_from_start(reader, e, theme, color_map).color
-                        {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_start(reader, e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                         // `parse_color_from_start` consumes the matching end tag too.
                         depth = depth.saturating_sub(1);
                     }
@@ -880,19 +932,17 @@ pub(super) fn parse_shape_gradient_fill(
                 let local = e.local_name();
                 match local.as_ref() {
                     name if crate::parser::drawingml::is_color(name) && in_gs => {
-                        if let Some(color) = parse_color_from_empty(e, theme, color_map).color {
-                            stops.push(GradientStop {
-                                position: current_pos,
-                                color,
-                            });
-                        }
+                        let paint = parse_color_from_empty(e, theme, color_map);
+                        stops.extend(gradient_stop(current_pos, &paint));
                     }
                     b"path" => path = Some(gradient_path(e)),
-                    b"fillToRect" | b"tileRect" => bound_gradient_path(&mut path, e),
+                    b"fillToRect" | b"tileRect" => bound_gradient(&mut path, &mut axis, e),
                     b"lin" => {
                         if let Some(ang) = get_attr_i64(e, b"ang") {
                             angle = ang as f64 / 60_000.0;
                         }
+                        axis.scaled =
+                            get_attr_str(e, b"scaled").is_some_and(|it| it == "1" || it == "true");
                     }
                     _ => {}
                 }
@@ -903,7 +953,7 @@ pub(super) fn parse_shape_gradient_fill(
                     if stops.is_empty() {
                         return None;
                     }
-                    return Some(GradientFill { stops, angle, path });
+                    return Some(printed_gradient(stops, angle, path, axis));
                 }
                 let local = e.local_name();
                 match local.as_ref() {
@@ -987,6 +1037,7 @@ pub(super) fn parse_shape_pattern_fill(
         preset,
         foreground: foreground.unwrap_or_else(Color::black),
         background: background.unwrap_or_else(Color::white),
+        page_origin: None,
     }
 }
 
@@ -1007,6 +1058,16 @@ pub(super) fn resolve_effect_ref(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Option<Shadow> {
+    resolve_effects_ref(style_index, ref_color, theme, color_map)?.unposed_shadow()
+}
+
+/// [`resolve_effect_ref`], every effect of the entry.
+pub(super) fn resolve_effects_ref(
+    style_index: i64,
+    ref_color: Option<Color>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<Effects> {
     if style_index < 1 {
         return None;
     }
@@ -1025,184 +1086,16 @@ pub(super) fn resolve_effect_ref(
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"effectLst" => {
-                return parse_effect_list(&mut reader, &theme_with_placeholder, color_map);
+                return Some(super::effects::read_effects(
+                    &mut reader,
+                    &theme_with_placeholder,
+                    color_map,
+                ));
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }
-}
-
-/// Resolve the supported top bevel from a theme `<a:effectStyle>`.
-///
-/// DrawingML stores the front-face bevel in `a:sp3d`, beside (not inside)
-/// `a:effectLst`, while its lighting comes from the sibling `a:scene3d`.
-/// Keep the first implementation deliberately bounded to the combination
-/// PowerPoint writes for `customGeo.pptx` page 44: an orthographic front
-/// camera, a top-directed three-point light rig, and the default circular
-/// bevel. Unknown cameras, rigs, directions, and presets remain unrendered
-/// instead of receiving a misleading rim (issue #1298).
-pub(super) fn resolve_effect_ref_top_bevel(
-    style_index: i64,
-    theme: &ThemeData,
-) -> Option<TopBevel> {
-    if style_index < 1 {
-        return None;
-    }
-    let entry: &str = theme.effect_styles.get((style_index - 1) as usize)?;
-    let mut reader = Reader::from_str(entry);
-    let mut in_scene_3d = false;
-    let mut in_shape_3d = false;
-    let mut orthographic_front = false;
-    let mut supported_light_rig = false;
-    let mut light_rig_rotation_deg = 0.0;
-    let mut bevel: Option<TopBevel> = None;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => match e.local_name().as_ref() {
-                b"scene3d" => in_scene_3d = true,
-                b"sp3d" => in_shape_3d = true,
-                b"camera" if in_scene_3d => {
-                    orthographic_front =
-                        get_attr_str(e, b"prst").as_deref() == Some("orthographicFront");
-                }
-                b"lightRig" if in_scene_3d => {
-                    supported_light_rig = get_attr_str(e, b"rig").as_deref() == Some("threePt")
-                        && get_attr_str(e, b"dir").as_deref() == Some("t");
-                }
-                b"rot" if in_scene_3d && supported_light_rig => {
-                    light_rig_rotation_deg = get_attr_i64(e, b"rev").unwrap_or(0) as f64 / 60_000.0;
-                }
-                b"bevelT" if in_shape_3d => {
-                    let supported_preset =
-                        get_attr_str(e, b"prst").is_none_or(|preset| preset == "circle");
-                    if supported_preset {
-                        let width = units::emu_to_pt(get_attr_i64(e, b"w").unwrap_or(0));
-                        let height = units::emu_to_pt(get_attr_i64(e, b"h").unwrap_or(0));
-                        if width > 0.0 && height > 0.0 {
-                            bevel = Some(TopBevel {
-                                width,
-                                height,
-                                light_rig_rotation_deg,
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            },
-            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
-                b"scene3d" => in_scene_3d = false,
-                b"sp3d" => in_shape_3d = false,
-                _ => {}
-            },
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-
-    (orthographic_front && supported_light_rig)
-        .then_some(bevel)
-        .flatten()
-}
-
-/// Parse `<a:effectLst>` and extract outer shadow if present.
-pub(super) fn parse_effect_list(
-    reader: &mut Reader<&[u8]>,
-    theme: &ThemeData,
-    color_map: &ColorMapData,
-) -> Option<Shadow> {
-    let mut shadow: Option<Shadow> = None;
-    let mut in_outer_shdw = false;
-    let mut shdw_blur: f64 = 0.0;
-    let mut shdw_dist: f64 = 0.0;
-    let mut shdw_dir: f64 = 0.0;
-    let mut shdw_color: Option<Color> = None;
-    let mut shdw_opacity: f64 = 1.0;
-    let mut depth: usize = 1;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                depth += 1;
-                let local = e.local_name();
-                match local.as_ref() {
-                    b"outerShdw" => {
-                        in_outer_shdw = true;
-                        shdw_blur = units::emu_to_pt(get_attr_i64(e, b"blurRad").unwrap_or(0));
-                        shdw_dist = units::emu_to_pt(get_attr_i64(e, b"dist").unwrap_or(0));
-                        shdw_dir = get_attr_i64(e, b"dir").unwrap_or(0) as f64 / 60_000.0;
-                        shdw_color = None;
-                        shdw_opacity = 1.0;
-                    }
-                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
-                        let parsed = parse_color_from_start(reader, e, theme, color_map);
-                        shdw_color = parsed.color;
-                        if let Some(alpha) = parsed.alpha {
-                            shdw_opacity = alpha;
-                        }
-                        // `parse_color_from_start` consumes the matching end tag too.
-                        depth = depth.saturating_sub(1);
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Empty(ref e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    b"outerShdw" => {
-                        let blur = units::emu_to_pt(get_attr_i64(e, b"blurRad").unwrap_or(0));
-                        let dist = units::emu_to_pt(get_attr_i64(e, b"dist").unwrap_or(0));
-                        let dir = get_attr_i64(e, b"dir").unwrap_or(0) as f64 / 60_000.0;
-                        shadow = Some(Shadow {
-                            blur_radius: blur,
-                            distance: dist,
-                            direction: dir,
-                            color: Color::new(0, 0, 0),
-                            opacity: 1.0,
-                        });
-                    }
-                    name if crate::parser::drawingml::is_color(name) && in_outer_shdw => {
-                        let parsed = parse_color_from_empty(e, theme, color_map);
-                        shdw_color = parsed.color;
-                        if let Some(alpha) = parsed.alpha {
-                            shdw_opacity = alpha;
-                        }
-                    }
-                    b"alpha" if in_outer_shdw => {
-                        if let Some(val) = get_attr_i64(e, b"val") {
-                            shdw_opacity = val as f64 / 100_000.0;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::End(ref e)) => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-                let local = e.local_name();
-                if local.as_ref() == b"outerShdw" && in_outer_shdw {
-                    in_outer_shdw = false;
-                    if let Some(color) = shdw_color {
-                        shadow = Some(Shadow {
-                            blur_radius: shdw_blur,
-                            distance: shdw_dist,
-                            direction: shdw_dir,
-                            color,
-                            opacity: shdw_opacity,
-                        });
-                    }
-                }
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
-            _ => {}
-        }
-    }
-
-    shadow
 }
 
 /// Resolve a font typeface, substituting theme font references.

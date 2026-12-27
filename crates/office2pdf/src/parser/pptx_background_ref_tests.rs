@@ -180,7 +180,7 @@ fn test_layout_bg_pr_gradient_is_inherited_by_slide() {
 }
 
 #[test]
-fn test_no_background_anywhere_stays_none() {
+fn test_no_background_anywhere_takes_the_mapped_background_colour() {
     let data = build_test_pptx_with_theme_layout_master(
         SLIDE_CX,
         SLIDE_CY,
@@ -191,7 +191,8 @@ fn test_no_background_anywhere_stays_none() {
     );
 
     let (color, gradient) = parse_first_page_bg(&data);
-    assert_eq!(color, None);
+    // The dark map gives bg1 the theme's dk1.
+    assert_eq!(color, Some(Color::black()));
     assert!(gradient.is_none());
 }
 

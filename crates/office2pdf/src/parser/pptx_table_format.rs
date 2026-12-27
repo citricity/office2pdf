@@ -12,11 +12,15 @@
 //! - The line two cells share is the one of the region layered higher.
 //! - A line the cells state beats the style. Two cells sharing an edge must
 //!   both state it; the left or the upper one then decides.
-//! - A table naming no style, or an unknown one, gets a black 1pt grid.
+//! - An edge nobody states a line for is black and 1pt wide. A table naming no
+//!   style, or an unknown one, gets a grid of such lines.
 
 use std::collections::HashMap;
 
+use super::effects::read_effects;
+use super::theme::{resolve_effects_ref, resolve_theme_line_color};
 use super::*;
+use crate::ir::PowerPointTableShadow;
 
 /// The built-in styles, which files name by GUID without defining them.
 const BUILTIN_STYLES: &str = include_str!("drawingml_presets/tableStyles.xml");
@@ -107,14 +111,23 @@ const MAX_LINE_WIDTH_PT: f64 = 1_584.0;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum StatedLine {
     Hidden,
-    Drawn(BorderSide),
+    /// With its opacity.
+    Drawn(BorderSide, Option<f64>),
+}
+
+impl StatedLine {
+    /// The line where nobody states one.
+    pub(super) fn unstated() -> Self {
+        Self::Drawn(line(1.0, Color::black()), None)
+    }
 }
 
 /// One fill as a style or a cell states it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum StatedFill {
     Hidden,
     Solid(Color, Option<f64>),
+    Gradient(Box<GradientFill>, Option<f64>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +226,7 @@ impl Region {
 pub(super) struct TableFormat {
     regions: [RegionStyle; REGION_COUNT],
     pub(super) background: Option<StatedFill>,
+    pub(super) shadow: Option<PowerPointTableShadow>,
 }
 
 /// Which regions `<a:tblPr>` turns on, and the size of the table.
@@ -263,22 +277,10 @@ impl TableShape {
 }
 
 impl TableFormat {
-    /// What a table without a known style looks like.
-    pub(super) fn plain_grid(color: Color) -> Self {
-        let line = || Some(StatedLine::Drawn(line(1.0, color)));
-        let mut format = Self::default();
-        format.regions[Region::Whole as usize].lines = RegionLines {
-            outline: [line(), line(), line(), line()],
-            inside_h: line(),
-            inside_v: line(),
-        };
-        format
-    }
-
     pub(super) fn fill(&self, shape: &TableShape, row: usize, column: usize) -> Option<StatedFill> {
         shape
             .regions(row, column)
-            .find_map(|region| self.regions[region as usize].fill)
+            .find_map(|region| self.regions[region as usize].fill.clone())
     }
 
     pub(super) fn text(&self, shape: &TableShape, row: usize, column: usize) -> RegionText {
@@ -365,6 +367,9 @@ pub(super) struct LineReader {
     double: bool,
     dash: BorderLineStyle,
     color: Option<Color>,
+    alpha: Option<f64>,
+    /// The theme's line style named by `<a:lnRef>`.
+    style: Option<usize>,
 }
 
 impl LineReader {
@@ -384,7 +389,20 @@ impl LineReader {
     }
 
     pub(super) fn color(&mut self, color: &ParsedColor) {
-        self.color = color.color.or(self.color);
+        if color.color.is_some() {
+            (self.color, self.alpha) = (color.color, color.alpha);
+        }
+    }
+
+    /// Take the width and paint of a line style of the theme.
+    fn reference(&mut self, element: &BytesStart<'_>, theme: &ThemeData) {
+        self.style = get_attr_i64(element, b"idx")
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index > 0);
+        self.width = self
+            .style
+            .and_then(|index| theme.line_styles.get(index - 1))
+            .map(|entry| emu_to_pt(entry.width_emu));
     }
 
     /// A line without a fill of its own draws nothing.
@@ -393,15 +411,63 @@ impl LineReader {
             return StatedLine::Hidden;
         };
         let width = self.width.unwrap_or(1.0);
-        StatedLine::Drawn(BorderSide {
+        let side = BorderSide {
             style: if self.double {
                 BorderLineStyle::Double
             } else {
                 self.dash
             },
             ..line(width, color)
-        })
+        };
+        StatedLine::Drawn(side, self.alpha)
     }
+}
+
+fn unscaled(shadow: Shadow) -> PowerPointTableShadow {
+    PowerPointTableShadow {
+        shadow,
+        scale: (1.0, 1.0),
+        anchor: (0.0, 0.0),
+    }
+}
+
+/// The outer shadow in the content of an `<a:effectLst>`, its end tag included.
+pub(super) fn table_shadow(
+    effects: &str,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> Option<PowerPointTableShadow> {
+    let mut table_shadow = read_effects(&mut Reader::from_str(effects), theme, color_map)
+        .unposed_shadow()
+        .map(unscaled)?;
+    let mut reader = Reader::from_str(effects);
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref element) | Event::Empty(ref element)
+                if element.local_name().as_ref() == b"outerShdw" =>
+            {
+                let scale = |name: &[u8]| {
+                    get_attr_i64(element, name).map_or(1.0, |share| share as f64 / 100_000.0)
+                };
+                table_shadow.scale = (scale(b"sx"), scale(b"sy"));
+                let align = get_attr_str(element, b"algn").unwrap_or_else(|| "b".to_string());
+                let place = |start: char, end: char| {
+                    if align != "ctr" && align.contains(start) {
+                        0.0
+                    } else if align != "ctr" && align.contains(end) {
+                        1.0
+                    } else {
+                        0.5
+                    }
+                };
+                table_shadow.anchor = (place('l', 'r'), place('t', 'b'));
+                break;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Some(table_shadow)
 }
 
 /// Reads the styles of `ppt/tableStyles.xml`, by GUID.
@@ -417,8 +483,20 @@ pub(super) fn parse_table_formats(
         match reader.read_event() {
             Ok(Event::Start(ref element)) => {
                 if element.local_name().as_ref() == b"tblStyle" {
-                    style =
-                        get_attr_str(element, b"styleId").map(|id| (id, FormatReader::new(theme)));
+                    style = get_attr_str(element, b"styleId")
+                        .map(|id| (id, FormatReader::new(theme, color_map)));
+                } else if element.local_name().as_ref() == b"effectLst" {
+                    let start = reader.buffer_position() as usize;
+                    let Ok(span) = reader.read_to_end(element.name()) else {
+                        break;
+                    };
+                    if let Some((_, format)) = &mut style
+                        && format.in_background
+                    {
+                        format.format.shadow = xml
+                            .get(start..span.end as usize)
+                            .and_then(|effects| table_shadow(effects, theme, color_map));
+                    }
                 } else if let Some((_, format)) = &mut style {
                     if is_color(element) {
                         let color = parse_color_from_start(&mut reader, element, theme, color_map);
@@ -483,28 +561,46 @@ enum Paints {
     #[default]
     Nothing,
     Fill,
+    Effect,
     Text,
     FontReference,
 }
 
 struct FormatReader<'a> {
     theme: &'a ThemeData,
+    color_map: &'a ColorMapData,
     format: TableFormat,
     region: Option<Region>,
     in_background: bool,
     line: Option<LineReader>,
     paints: Paints,
+    /// The theme's fill or effect style the colour being read is given to.
+    style_index: i64,
 }
 
 impl<'a> FormatReader<'a> {
-    fn new(theme: &'a ThemeData) -> Self {
+    fn new(theme: &'a ThemeData, color_map: &'a ColorMapData) -> Self {
         Self {
             theme,
+            color_map,
             format: TableFormat::default(),
             region: None,
             in_background: false,
             line: None,
             paints: Paints::Nothing,
+            style_index: 0,
+        }
+    }
+
+    /// The fill a colour makes, by the theme's fill style if one is named.
+    fn fill_of(&self, color: Color, alpha: Option<f64>) -> StatedFill {
+        let styled = usize::try_from(self.style_index)
+            .ok()
+            .and_then(|index| resolve_fill_ref(index, Some(color), self.theme, self.color_map));
+        match styled {
+            Some((_, Some(gradient))) => StatedFill::Gradient(Box::new(gradient), alpha),
+            Some((Some(color), None)) => StatedFill::Solid(color, alpha),
+            _ => StatedFill::Solid(color, alpha),
         }
     }
 
@@ -532,8 +628,10 @@ impl<'a> FormatReader<'a> {
             .map(|region| &mut self.format.regions[region as usize])
         else {
             if self.in_background {
+                self.style_index = get_attr_i64(element, b"idx").unwrap_or(0);
                 match local {
                     b"solidFill" | b"fillRef" => self.paints = Paints::Fill,
+                    b"effectRef" => self.paints = Paints::Effect,
                     b"noFill" => self.set_fill(StatedFill::Hidden),
                     _ => {}
                 }
@@ -568,11 +666,7 @@ impl<'a> FormatReader<'a> {
             }
             b"lnRef" => {
                 if let Some(line) = &mut self.line {
-                    let entry = get_attr_i64(element, b"idx")
-                        .and_then(|index| usize::try_from(index).ok())
-                        .and_then(|index| index.checked_sub(1))
-                        .and_then(|index| self.theme.line_styles.get(index));
-                    line.width = entry.map(|entry| emu_to_pt(entry.width_emu));
+                    line.reference(element, self.theme);
                 }
             }
             b"prstDash" => {
@@ -581,14 +675,23 @@ impl<'a> FormatReader<'a> {
                 }
             }
             b"noFill" if self.line.is_none() => self.set_fill(StatedFill::Hidden),
-            b"solidFill" | b"fillRef" if self.line.is_none() => self.paints = Paints::Fill,
+            b"solidFill" | b"fillRef" if self.line.is_none() => {
+                self.style_index = get_attr_i64(element, b"idx").unwrap_or(0);
+                self.paints = Paints::Fill;
+            }
             _ => {}
         }
     }
 
     fn color(&mut self, color: &ParsedColor) {
         if let Some(line) = &mut self.line {
-            line.color(color);
+            let styled = line.style.zip(color.color).and_then(|(index, color)| {
+                resolve_theme_line_color(index, color, self.theme, self.color_map)
+            });
+            line.color(&ParsedColor {
+                color: styled.or(color.color),
+                ..*color
+            });
             return;
         }
         let Some(value) = color.color else {
@@ -597,17 +700,26 @@ impl<'a> FormatReader<'a> {
         let paints = self.paints;
         let Some(region) = self.region else {
             if self.in_background && paints == Paints::Fill {
-                self.set_fill(StatedFill::Solid(value, color.alpha));
+                self.set_fill(self.fill_of(value, color.alpha));
+            } else if self.in_background && paints == Paints::Effect {
+                self.format.shadow =
+                    resolve_effects_ref(self.style_index, Some(value), self.theme, self.color_map)
+                        .and_then(|effects| effects.unposed_shadow())
+                        .map(unscaled);
             }
             return;
         };
+        let fill = (paints == Paints::Fill).then(|| self.fill_of(value, color.alpha));
+        if let Some(fill) = fill {
+            self.set_fill(fill);
+            return;
+        }
         let text = &mut self.format.regions[region as usize].text;
         match paints {
-            Paints::Fill => self.set_fill(StatedFill::Solid(value, color.alpha)),
             Paints::Text => text.color = Some(value),
             // The colour beside the font reference counts, not the one in it.
             Paints::FontReference => text.color = text.color.or(Some(value)),
-            Paints::Nothing => {}
+            Paints::Fill | Paints::Effect | Paints::Nothing => {}
         }
     }
 
@@ -619,7 +731,9 @@ impl<'a> FormatReader<'a> {
         match local {
             b"tblBg" => self.in_background = false,
             b"fontRef" => self.paints = Paints::Text,
-            b"tcTxStyle" | b"solidFill" | b"fillRef" => self.paints = Paints::Nothing,
+            b"tcTxStyle" | b"solidFill" | b"fillRef" | b"effectRef" => {
+                self.paints = Paints::Nothing
+            }
             b"left" | b"right" | b"top" | b"bottom" | b"insideH" | b"insideV" => {
                 let (Some(region), Some(line)) = (self.region, self.line.take()) else {
                     return;

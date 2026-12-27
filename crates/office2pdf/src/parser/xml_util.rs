@@ -168,25 +168,57 @@ pub(crate) fn parse_rels_id_target(xml: &str) -> std::collections::HashMap<Strin
 #[path = "xml_util_tests.rs"]
 mod tests;
 
-/// Which of the drawing groups open around an element are hidden, for a scan
-/// that goes through a slide without building its groups. PowerPoint leaves
-/// out everything a hidden group holds.
+/// The drawing groups open around an element, for a scan that goes through a
+/// slide without building its groups: whether one is hidden, since PowerPoint
+/// leaves out everything a hidden group holds, and where they place it.
 #[derive(Default)]
-pub(crate) struct HiddenGroups {
-    open: Vec<bool>,
+pub(crate) struct OpenGroups {
+    open: Vec<OpenGroup>,
     in_properties: bool,
+    in_transform: bool,
 }
 
-impl HiddenGroups {
+/// A group's own `<a:xfrm>`, corner and size, and its children's space.
+#[derive(Default)]
+struct OpenGroup {
+    is_hidden: bool,
+    at: [i64; 2],
+    size: [i64; 2],
+    child_at: [i64; 2],
+    child_size: [i64; 2],
+}
+
+impl OpenGroups {
     /// Note a start tag, or an empty element.
     pub(crate) fn open(&mut self, element: &BytesStart<'_>, is_empty: bool) {
+        let pair = |names: [&[u8]; 2]| {
+            names.map(|name| {
+                get_attr_str(element, name)
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .unwrap_or(0)
+            })
+        };
         match element.local_name().as_ref() {
-            b"grpSp" if !is_empty => self.open.push(false),
+            b"grpSp" if !is_empty => self.open.push(OpenGroup::default()),
             b"nvGrpSpPr" => self.in_properties = !is_empty,
+            b"grpSpPr" => self.in_transform = !is_empty,
             b"cNvPr" if self.in_properties => {
-                if let Some(is_hidden) = self.open.last_mut() {
-                    *is_hidden = get_attr_str(element, b"hidden")
+                if let Some(group) = self.open.last_mut() {
+                    group.is_hidden = get_attr_str(element, b"hidden")
                         .is_some_and(|value| value == "1" || value == "true");
+                }
+            }
+            name if self.in_transform => {
+                if let Some(group) = self.open.last_mut() {
+                    match name {
+                        b"off" => group.at = pair([b"x", b"y"]),
+                        b"ext" if get_attr_str(element, b"cx").is_some() => {
+                            group.size = pair([b"cx", b"cy"]);
+                        }
+                        b"chOff" => group.child_at = pair([b"x", b"y"]),
+                        b"chExt" => group.child_size = pair([b"cx", b"cy"]),
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -199,11 +231,32 @@ impl HiddenGroups {
                 self.open.pop();
             }
             b"nvGrpSpPr" => self.in_properties = false,
+            b"grpSpPr" => self.in_transform = false,
             _ => {}
         }
     }
 
     pub(crate) fn is_inside_hidden(&self) -> bool {
-        self.open.contains(&true)
+        self.open.iter().any(|group| group.is_hidden)
+    }
+
+    /// Where a frame `[x, y, cx, cy]` of the innermost group stands on the
+    /// slide. A chart or diagram is laid out in the size this gives it.
+    pub(crate) fn place(&self, frame: [i64; 4]) -> [i64; 4] {
+        let mut placed: [i64; 4] = frame;
+        for group in self.open.iter().rev() {
+            for axis in 0..2 {
+                let scale: f64 = if group.child_size[axis] > 0 && group.size[axis] > 0 {
+                    group.size[axis] as f64 / group.child_size[axis] as f64
+                } else {
+                    1.0
+                };
+                let from_corner = placed[axis].saturating_sub(group.child_at[axis]);
+                placed[axis] =
+                    group.at[axis].saturating_add((from_corner as f64 * scale).round() as i64);
+                placed[axis + 2] = (placed[axis + 2] as f64 * scale).round() as i64;
+            }
+        }
+        placed
     }
 }

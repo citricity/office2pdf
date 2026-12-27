@@ -12,6 +12,7 @@ use crate::parser::xml_util;
 mod chart_cache;
 #[path = "xlsx_chartex.rs"]
 mod chartex;
+pub(in crate::parser) use chartex::{read_extended_chart, style_label_pt};
 
 /// A chart from a worksheet drawing, in raw drawing coordinates.
 #[derive(Clone)]
@@ -130,19 +131,11 @@ pub(super) fn extract_charts_with_anchors(
                 // only the renderer's chartEx support draws.
                 let mut ex_plot: Option<crate::ir::ChartExPlot> = None;
                 if chart_xml.contains("schemas.microsoft.com/office/drawing/2014/chartex") {
-                    if let Some((translated, classic)) =
-                        chartex::chartex_as_chart_xml(&chart_xml, book)
-                    {
-                        chart_xml = translated;
-                        // Nothing to draw over the classic plot, but the
-                        // renderer lays it out as Excel lays out a chartEx.
-                        ex_plot = Some(crate::ir::ChartExPlot::Classic(classic));
-                    } else if let Some((shell, plot)) = chartex::chartex_ex_plot(&chart_xml, book) {
-                        chart_xml = shell;
-                        ex_plot = Some(plot);
-                    } else {
+                    let Some((shell, plot)) = read_extended_chart(&chart_xml, None, book) else {
                         continue;
-                    }
+                    };
+                    chart_xml = shell;
+                    ex_plot = Some(plot);
                 }
                 if let Some(mut chart) =
                     parse_chart_with_style(&mut archive, &chart_path, &chart_xml, &scheme)

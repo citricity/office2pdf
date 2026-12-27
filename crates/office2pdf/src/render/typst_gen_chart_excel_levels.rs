@@ -8,14 +8,29 @@ use super::*;
 const BAND_TRAIL_PT: f64 = 0.75;
 const EDGE_PT: f64 = 5.0;
 
-/// The room the labels take under the plot: the innermost level's, `lines` of
-/// text each, and one line for every level around it.
-pub(super) fn foot_band(levels: usize, face: &Face, lines: usize) -> f64 {
-    EDGE_PT + inner_depth(face, lines) + levels as f64 * inner_depth(face, 1)
+/// The room the labels take under the plot: the innermost level's, `inner`
+/// deep, and one line for every level around it.
+pub(super) fn foot_band(levels: usize, face: &Face, inner: f64) -> f64 {
+    EDGE_PT + inner + levels as f64 * lines_depth(face, 1)
 }
 
-fn inner_depth(face: &Face, lines: usize) -> f64 {
+/// The depth of a level whose names take `lines` lines.
+pub(super) fn lines_depth(face: &Face, lines: usize) -> f64 {
     face.drop() + face.descent + BAND_TRAIL_PT + lines.saturating_sub(1) as f64 * face.line
+}
+
+/// The depth of the innermost level: its labels broken into lines, or
+/// upright where no line holds them.
+pub(super) fn inner_depth(plan: &CategoryPlan, face: &Face) -> f64 {
+    if plan.turn.is_none() {
+        return lines_depth(face, plan.lines());
+    }
+    let longest: f64 = plan
+        .labels
+        .iter()
+        .map(|(_, lines)| face.widest(lines))
+        .fold(0.0, f64::max);
+    face.label_gap() + longest + BAND_TRAIL_PT
 }
 
 /// The room beside the plot of a bar chart, whose outer levels read upwards.
@@ -42,7 +57,8 @@ fn groups(level: &[(usize, String)], count: usize) -> Vec<(usize, usize, &str)> 
 }
 
 /// Rule the bands off and name the outer groups. `inner` is what the
-/// innermost labels take: the lines of the tallest, or the widest's width.
+/// innermost labels take: their level's depth, or beside the plot the widest's
+/// width.
 pub(super) fn write(
     out: &mut String,
     chart: &Chart,
@@ -85,7 +101,7 @@ pub(super) fn write(
         }
         edge
     } else {
-        let edge: f64 = plot.bottom() + inner_depth(face, inner as usize);
+        let edge: f64 = plot.bottom() + inner;
         for index in 0..=count {
             rule(out, index, plot.bottom(), edge);
         }
@@ -95,7 +111,7 @@ pub(super) fn write(
         let next: f64 = if horizontal {
             edge - side_depth(face)
         } else {
-            edge + inner_depth(face, 1)
+            edge + lines_depth(face, 1)
         };
         let groups: Vec<(usize, usize, &str)> = groups(level, count);
         for (first, _, _) in &groups {

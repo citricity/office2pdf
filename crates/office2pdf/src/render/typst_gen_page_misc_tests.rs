@@ -6905,7 +6905,6 @@ fn a_page_anchored_header_shape_reserves_space_without_measurable_text_metrics()
                 opacity: None,
                 stroke_opacity: None,
                 shadow: None,
-                top_bevel: None,
             }),
             frame: HeaderFooterFrame {
                 x: Some(0.0),
@@ -7397,14 +7396,18 @@ fn a_behind_text_header_banner_is_drawn_on_the_background_layer() {
                     GradientStop {
                         position: 0.0,
                         color: Color::new(0x9F, 0xDF, 0xBF),
+                        alpha: None,
                     },
                     GradientStop {
                         position: 1.0,
                         color: Color::new(0x4E, 0xB3, 0xCF),
+                        alpha: None,
                     },
                 ],
                 angle: 32.0,
                 path: None,
+                eased: false,
+                ..GradientFill::default()
             }),
             pattern_fill: None,
             stroke: None,
@@ -7412,7 +7415,6 @@ fn a_behind_text_header_banner_is_drawn_on_the_background_layer() {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
         // Wider than the 595.28pt page, centred, so it hangs off both edges.
         width: 609.12,
@@ -8032,7 +8034,6 @@ fn test_sheet_line_shape_paints_as_a_stroked_line_in_the_drawing_layer() {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         },
         clip_window: None,
     });
@@ -9200,7 +9201,6 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
             opacity: None,
             stroke_opacity: None,
             shadow: None,
-            top_bevel: None,
         }),
         text_rotation_deg: None,
     });

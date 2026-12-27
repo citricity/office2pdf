@@ -122,6 +122,7 @@ impl SheetTextStyles {
             merge_pptx_bullet_definition(&mut paragraph.bullet, &own.bullet);
         }
         let run: &mut TextStyle = &mut paragraph.run;
+        run.script_fonts = None;
         run.font_family =
             (run.font_family.take()).and_then(|face| self.fonts.resolve_typeface(&face));
         paragraph

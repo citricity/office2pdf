@@ -6,6 +6,8 @@
 //! primitive of their own (rectangle, ellipse, line, …) keep it; the rest come
 //! from those definitions, as does every preset's text rectangle.
 
+use std::borrow::Cow;
+
 use crate::ir::{ArrowHead, FixedElement, FixedElementKind, Shape, ShapeKind, Subpath};
 use crate::parser::units::emu_to_pt;
 
@@ -46,12 +48,22 @@ pub(super) fn evaluate_preset(
     if width < 0 || height < 0 || (width == 0 && height == 0) {
         return None;
     }
-    let definition: &str = super::cached_presets::definition(preset)?;
-    Some(parse_preset_geometry(
-        definition,
+    let mut definition = Cow::Borrowed(super::cached_presets::definition(preset)?);
+    if preset == "pie" {
+        // The standard's file swaps two sides of this one text rectangle.
+        definition = Cow::Owned(definition.replacen(r#"t="ir" r="it""#, r#"t="it" r="ir""#, 1));
+    }
+    let mut geometry = parse_preset_geometry(
+        &definition,
         ShapeExtent::new(width as f64, height as f64),
         adjustments,
-    ))
+    );
+    if !definition.contains("<rect ") {
+        // A line, or a chart's cross: text starts at its top left corner and
+        // finds no room there.
+        geometry.text_rect = Some(GeometryTextRect::default());
+    }
+    Some(geometry)
 }
 
 fn is_connector(preset: &str) -> bool {
@@ -270,7 +282,6 @@ pub(super) fn paint_paths(
             outline.gradient_fill = None;
             outline.pattern_fill = None;
             outline.shadow = None;
-            outline.top_bevel = None;
             outline.kind = ShapeKind::Path {
                 subpaths: path
                     .subpaths
@@ -287,7 +298,6 @@ pub(super) fn paint_paths(
             line.gradient_fill = None;
             line.pattern_fill = None;
             line.shadow = None;
-            line.top_bevel = None;
             line.kind = ShapeKind::Polyline {
                 points: subpath
                     .vertices

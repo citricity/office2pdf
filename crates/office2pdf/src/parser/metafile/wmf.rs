@@ -1,6 +1,6 @@
 //! Windows metafile records (MS-WMF), with or without the placeable header.
 
-use super::dc::{DeviceContext, MM_ANISOTROPIC, Pen, Point, Rgb};
+use super::dc::{DeviceContext, MM_ANISOTROPIC, Pen, Point, Rgb, Tile};
 use super::emf::{average, box_figure};
 use super::shapes::{ArcClosing, Path};
 use super::text::{Font, TextRecord, decode_ansi, paint};
@@ -13,11 +13,12 @@ const MAX_OBJECTS: usize = 1 << 16;
 
 #[derive(Clone)]
 enum Object {
-    Brush(Option<Rgb>),
+    Brush(Option<Rgb>, Option<Tile>),
     /// A monochrome pattern takes the text and background colours that hold
     /// when it paints; `share` is the part of it in the background's.
     MonochromePattern {
         share: f64,
+        tile: Option<Tile>,
     },
     Pen(Option<Pen>),
     Font(Font),
@@ -96,11 +97,15 @@ impl Player {
 
     fn select(&mut self, index: usize) {
         match self.objects.get(index).cloned().flatten() {
-            Some(Object::Brush(brush)) => {
+            Some(Object::Brush(brush, tile)) => {
                 self.dc.state.brush = brush;
+                self.dc.state.tile = tile;
                 self.dc.state.brush_pattern = None;
             }
-            Some(Object::MonochromePattern { share }) => self.dc.state.brush_pattern = Some(share),
+            Some(Object::MonochromePattern { share, tile }) => {
+                self.dc.state.tile = tile;
+                self.dc.state.brush_pattern = Some(share);
+            }
             Some(Object::Pen(pen)) => self.dc.state.pen = pen,
             Some(Object::Font(font)) => self.dc.state.font = font,
             Some(Object::Other) | None => {}
@@ -240,7 +245,9 @@ impl Player {
             0x02FC => {
                 let style = read_u16(body, 0)?;
                 let color = color(2)?;
-                self.insert(Object::Brush((style != 1).then_some(color)));
+                let tile = read_u16(body, 6)
+                    .and_then(|hatch| Tile::hatch(u32::from(style), u32::from(hatch)));
+                self.insert(Object::Brush((style != 1).then_some(color), tile));
             }
             0x0142 => {
                 let dib = body.get(4..)?;
@@ -249,8 +256,12 @@ impl Player {
                 self.insert(match image {
                     Some(image) if monochrome => Object::MonochromePattern {
                         share: f64::from(average(&image).0) / 255.0,
+                        tile: Tile::monochrome(image),
                     },
-                    image => Object::Brush(image.map(|image| average(&image))),
+                    image => {
+                        let brush = image.as_ref().map(average);
+                        Object::Brush(brush, image.and_then(Tile::picture))
+                    }
                 });
             }
             0x00F7 | 0x01F9 | 0x06FF => self.insert(Object::Other),
