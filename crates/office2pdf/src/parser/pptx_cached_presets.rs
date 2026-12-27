@@ -56,6 +56,12 @@ pub(super) fn definition(preset: &str) -> Option<&'static str> {
         .map(|span| &DEFINITIONS[span.clone()])
 }
 
+/// The name of every preset ECMA-376 defines.
+#[cfg(test)]
+pub(super) fn preset_names() -> Vec<&'static str> {
+    definitions().keys().map(String::as_str).collect()
+}
+
 fn lacks_native_outline(preset: &str) -> bool {
     preset != "rect"
         && matches!(
@@ -178,37 +184,6 @@ fn geometry_xml(
     // the preset's a:rect as well would inset that saved rectangle twice.
     writer.write_event(Event::End(BytesEnd::new(&custom_name)))?;
     Ok(Some(writer.into_inner()))
-}
-
-/// The outline of `preset`, normalised to its box, from the same definitions.
-/// `adjust` is the first adjustment value the shape states, as a fraction.
-/// Empty for an unknown preset or one that paints its paths differently.
-pub(super) fn preset_outline(
-    preset: &str,
-    adjust: Option<f64>,
-    width: f64,
-    height: f64,
-) -> Vec<crate::ir::Subpath> {
-    let mut adjustments = HashMap::new();
-    if let Some(adjust) = adjust.filter(|value| value.is_finite()) {
-        let formula = format!("val {}", (adjust * 100_000.0).round());
-        // A preset names its only adjustment `adj`, the first of several `adj1`.
-        for name in ["adj", "adj1"] {
-            adjustments.insert(name.to_string(), formula.clone());
-        }
-    }
-    let Ok(Some(geometry)) = geometry_xml(preset, "a:custGeom", &adjustments) else {
-        return Vec::new();
-    };
-    let geometry = String::from_utf8_lossy(&geometry);
-    let mut reader = Reader::from_str(&geometry);
-    if !matches!(reader.read_event(), Ok(Event::Start(_))) {
-        return Vec::new();
-    }
-    super::custom_geometry::parse_custom_geometry(
-        &mut reader,
-        super::geometry_guides::ShapeExtent::new(width, height),
-    )
 }
 
 pub(super) fn expand_cached_presets(

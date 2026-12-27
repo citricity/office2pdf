@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::slides::parse_slide_xml_inner;
 use super::table_format::{
-    LineReader, Side, StatedFill, StatedLine, TableFormat, TableShape, builtin_table_format,
+    LineReader, Place, Side, StatedFill, StatedLine, TableFormat, TableShape, builtin_table_format,
     is_color, table_shadow,
 };
 use super::*;
@@ -19,6 +19,10 @@ const MAX_GRID_CELLS: usize = 250_000;
 
 const DEFAULT_SIDE_MARGIN_EMU: i64 = 91_440;
 const DEFAULT_TOP_MARGIN_EMU: i64 = 45_720;
+
+/// Where a cell keeps its diagonals among its lines.
+const FALLING: usize = 4;
+const RISING: usize = 5;
 
 /// One `<a:tc>` as stated.
 #[derive(Default)]
@@ -35,7 +39,8 @@ struct Cell<'a> {
     fill: Option<StatedFill>,
     /// A gradient, pattern or picture fill, as written.
     other_fill: &'a str,
-    lines: [Option<StatedLine>; 4],
+    /// By side, then the falling and the rising diagonal.
+    lines: [Option<StatedLine>; 6],
 }
 
 #[derive(Default)]
@@ -313,6 +318,10 @@ fn lay_out_cell(
         column_span,
         text: text?,
         fill,
+        diagonals: [FALLING, RISING].map(|line| match &cell.lines[line] {
+            Some(StatedLine::Drawn(side, alpha)) => Some((side.clone(), *alpha)),
+            _ => None,
+        }),
     })
 }
 
@@ -340,6 +349,16 @@ fn table_lines(
             None => line,
         }
     };
+    let place = |(row, column): (usize, usize)| {
+        let stated = &source.rows[row][column];
+        Place {
+            rows: (row, row + stated.row_span.clamp(1, shape.rows - row) - 1),
+            columns: (
+                column,
+                column + stated.column_span.clamp(1, shape.columns - column) - 1,
+            ),
+        }
+    };
     let unstated = StatedLine::unstated();
     let drawn = |line: Option<&StatedLine>| match line.unwrap_or(&unstated) {
         StatedLine::Drawn(side, alpha) => Some((side.clone(), *alpha)),
@@ -356,18 +375,14 @@ fn table_lines(
                 continue;
             }
             vertical[line][row] = match before {
-                Some(cell) => drawn(shared(cell, Side::Right, after, Side::Left).or_else(|| {
-                    format.edge(
-                        shape,
-                        (row, line - 1),
-                        Side::Right,
-                        after.map(|_| ((row, line), Side::Left)),
-                    )
-                })),
+                Some(cell) => drawn(
+                    shared(cell, Side::Right, after, Side::Left)
+                        .or_else(|| format.edge(shape, place(cell), Side::Right, after.map(place))),
+                ),
                 None => after.and_then(|cell| {
                     drawn(
                         stated(cell, Side::Left)
-                            .or_else(|| format.edge(shape, (row, line), Side::Left, None)),
+                            .or_else(|| format.edge(shape, place(cell), Side::Left, None)),
                     )
                 }),
             };
@@ -381,18 +396,15 @@ fn table_lines(
                 continue;
             }
             horizontal[line][column] = match before {
-                Some(cell) => drawn(shared(cell, Side::Bottom, after, Side::Top).or_else(|| {
-                    format.edge(
-                        shape,
-                        (line - 1, column),
-                        Side::Bottom,
-                        after.map(|_| ((line, column), Side::Top)),
-                    )
-                })),
+                Some(cell) => {
+                    drawn(shared(cell, Side::Bottom, after, Side::Top).or_else(|| {
+                        format.edge(shape, place(cell), Side::Bottom, after.map(place))
+                    }))
+                }
                 None => after.and_then(|cell| {
                     drawn(
                         stated(cell, Side::Top)
-                            .or_else(|| format.edge(shape, (line, column), Side::Top, None)),
+                            .or_else(|| format.edge(shape, place(cell), Side::Top, None)),
                     )
                 }),
             };
@@ -504,7 +516,7 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
     let mut source = Source::default();
     let mut reader = Reader::from_str(xml);
     let mut part = Part::Table;
-    let mut line: Option<(Side, LineReader)> = None;
+    let mut line: Option<(usize, LineReader)> = None;
     let mut in_solid_fill = false;
     loop {
         let start = reader.buffer_position() as usize;
@@ -556,17 +568,19 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                         continue;
                     }
                     match local {
-                        b"lnL" | b"lnR" | b"lnT" | b"lnB" => {
+                        b"lnL" | b"lnR" | b"lnT" | b"lnB" | b"lnTlToBr" | b"lnBlToTr" => {
                             let side = match local {
-                                b"lnL" => Side::Left,
-                                b"lnR" => Side::Right,
-                                b"lnT" => Side::Top,
-                                _ => Side::Bottom,
+                                b"lnL" => Side::Left as usize,
+                                b"lnR" => Side::Right as usize,
+                                b"lnT" => Side::Top as usize,
+                                b"lnB" => Side::Bottom as usize,
+                                b"lnTlToBr" => FALLING,
+                                _ => RISING,
                             };
                             let mut stated = LineReader::default();
                             stated.attributes(element);
                             if is_empty {
-                                cell.lines[side as usize] = Some(stated.finish());
+                                cell.lines[side] = Some(stated.finish());
                             } else {
                                 line = Some((side, stated));
                             }
@@ -582,7 +596,7 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                             reader.read_to_end(element.name()).ok()?;
                             cell.other_fill = xml.get(start..reader.buffer_position() as usize)?;
                         }
-                        b"extLst" | b"cell3D" | b"lnTlToBr" | b"lnBlToTr" if !is_empty => {
+                        b"extLst" | b"cell3D" if !is_empty => {
                             reader.read_to_end(element.name()).ok()?;
                         }
                         _ => {}
@@ -678,10 +692,9 @@ fn read_table<'a>(xml: &'a str, ctx: &SlideParseContext<'_>) -> Option<Source<'a
                 b"txBody" => part = Part::Table,
                 b"tcPr" => part = Part::Table,
                 b"solidFill" => in_solid_fill = false,
-                b"lnL" | b"lnR" | b"lnT" | b"lnB" => {
+                b"lnL" | b"lnR" | b"lnT" | b"lnB" | b"lnTlToBr" | b"lnBlToTr" => {
                     if let Some((side, line)) = line.take() {
-                        source.rows.last_mut()?.last_mut()?.lines[side as usize] =
-                            Some(line.finish());
+                        source.rows.last_mut()?.last_mut()?.lines[side] = Some(line.finish());
                     }
                 }
                 _ => {}

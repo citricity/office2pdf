@@ -2,8 +2,8 @@ use super::xlsx_cells::{NormalFont, ThemeFontSlot};
 use super::xlsx_style::resolve_style_color;
 use crate::error::ConvertWarning;
 use crate::ir::{
-    Alignment, Color, HFInline, HeaderFooter, HeaderFooterParagraph, ImageData, ParagraphStyle,
-    Run, TextStyle, VerticalTextAlign,
+    Alignment, Color, HFInline, HeaderFooter, HeaderFooterParagraph, ImageData, PairKerning,
+    ParagraphStyle, Run, TextStyle, VerticalTextAlign,
 };
 use crate::parser::xml_util::parse_hex_color;
 
@@ -40,6 +40,8 @@ impl HfSegment {
             underline: self.underline.then_some(true),
             strikethrough: self.strikethrough.then_some(true),
             vertical_align: self.vertical_align,
+            // Excel kerns no header or footer, whatever pairs its font has.
+            pair_kerning: Some(PairKerning::Never),
             ..TextStyle::default()
         }
     }

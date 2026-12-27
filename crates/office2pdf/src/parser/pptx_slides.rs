@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::compound_line::{CompoundLine, compound_line, split_compound_lines};
 use super::custom_geometry::{GeometryTextRect, PaintedPath};
-use super::duotone::{PictureTones, read_duotone, recolor};
+use super::duotone::{PictureTones, read_duotone, recolor, recolor_metafile};
 use super::effects::{mirror_effects, read_effects_and_overlay, wrap_in_effects};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
 use super::package::{
@@ -13,17 +13,21 @@ use super::package::{
 };
 use super::placeholders::PlaceholderGeometryMap;
 use super::preset_geometry::{
-    GeometrySource, ResolvedGeometry, flip_text_rect, paint_paths, resolve_paths, resolve_preset,
+    GeometrySource, ResolvedGeometry, evaluate_preset, flip_subpaths, flip_text_rect, paint_paths,
+    resolve_paths, resolve_preset,
 };
-use super::scene3d::{Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene};
+use super::scene3d::{
+    DiagramView, Scene3d, SceneFrame, effect_style_scene, show_scene, show_text_scene,
+};
+use super::style_picture::{ThemePictures, add_theme_pictures, is_themes, style_picture};
 use super::text_paint::{cast_effects, fill_with_gradient, leave_unfilled, outline_glyphs};
 use super::text_warp::{TextWarp, turn_text, warp_text};
 use super::theme::{keeps_to_page, resolve_effects_ref, resolve_theme_line_color};
 use super::tiled_fill::{PictureTile, multiply_picture, read_tile, repeat_picture};
-use super::turned_fill::{PlacedFill, keep_patterns_upright};
+use super::turned_fill::{PlacedFill, keep_patterns_upright, turned_box};
 use super::*;
 use crate::config::SlideMoment;
-use crate::ir::Effects;
+use crate::ir::{Effects, ImageBytes, Subpath};
 use crate::parser::drawingml::ImageColorChange;
 use crate::parser::xml_util::OOXML_XML_VERSION;
 
@@ -113,7 +117,8 @@ fn parse_layer_elements<R: Read + std::io::Seek>(
     slide: &SlideParseContext<'_>,
     archive: &mut ZipArchive<R>,
 ) -> ParsedSlidePart {
-    let images: SlideImageMap = load_slide_images(path, archive);
+    let mut images: SlideImageMap = load_slide_images(path, archive);
+    add_theme_pictures(&mut images, slide.theme, archive);
     let ctx = SlideParseContext {
         images: &images,
         warning_context: label,
@@ -197,14 +202,21 @@ pub(super) fn parse_smartart_drawing(
     color_map: &ColorMapData,
     images: &SlideImageMap,
     (frame_x_pt, frame_y_pt): (f64, f64),
+    view: Option<&DiagramView>,
     choices: SlideChoices,
 ) -> Vec<FixedElement> {
     let mut defaults = PptxTextBodyStyleDefaults::default();
     // PowerPoint states it in every drawing it caches.
     defaults.default_run.pair_kerning = Some(super::theme::BUILT_IN_KERNING);
-    let Ok((mut elements, _warnings)) =
-        parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
-    else {
+    let Ok((mut elements, _warnings)) = parse_drawing(
+        drawing_xml,
+        theme,
+        color_map,
+        images,
+        choices,
+        &defaults,
+        view,
+    ) else {
         return Vec::new();
     };
     for element in &mut elements {
@@ -241,7 +253,15 @@ pub(super) fn parse_cached_drawing(
     choices: SlideChoices,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let defaults = PptxTextBodyStyleDefaults::default();
-    parse_drawing(drawing_xml, theme, color_map, images, choices, &defaults)
+    parse_drawing(
+        drawing_xml,
+        theme,
+        color_map,
+        images,
+        choices,
+        &defaults,
+        None,
+    )
 }
 
 fn parse_drawing(
@@ -251,6 +271,7 @@ fn parse_drawing(
     images: &SlideImageMap,
     choices: SlideChoices,
     text_defaults: &PptxTextBodyStyleDefaults,
+    diagram_view: Option<&DiagramView>,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let selected_xml = super::compatibility::select_alternate_content(drawing_xml)?;
     let shown_xml: Cow<'_, str> = if choices.include_hidden_objects {
@@ -275,6 +296,7 @@ fn parse_drawing(
         background: &background,
         links: None,
         groups: &[],
+        diagram_view,
         choices,
     };
     let parsed: ParsedSlidePart = parse_slide_xml_inner(&drawing_xml, &ctx, false, None)?;
@@ -527,6 +549,7 @@ fn build_background_image_element<R: Read + std::io::Seek>(
         background: &ResolvedBackground::default(),
         links: None,
         groups: &[],
+        diagram_view: None,
         choices: SlideChoices::default(),
     };
     let emu = |length: f64| (length * 12_700.0).round() as i64;
@@ -648,7 +671,8 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         .as_deref()
         .map(|path| part_links(path, archive));
 
-    let slide_images: SlideImageMap = load_slide_images(slide_path, archive);
+    let mut slide_images: SlideImageMap = load_slide_images(slide_path, archive);
+    add_theme_pictures(&mut slide_images, theme, archive);
     let mut warnings: Vec<ConvertWarning> = Vec::new();
 
     let mut placeholder_geometry: PlaceholderGeometryMap = PlaceholderGeometryMap::build(
@@ -669,6 +693,14 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
             placeholder_geometry
                 .resolve_bullet_pictures(is_master, &load_slide_images(path, archive));
         }
+        // The pictures that fill a placeholder go to the slide's own copy.
+        if let Some(path) = path
+            && let Some(layer) = placeholder_geometry.name_fill_pictures(is_master)
+        {
+            let pictures = load_slide_images(path, archive);
+            slide_images
+                .extend((pictures.into_iter()).map(|(id, asset)| (format!("{layer}{id}"), asset)));
+        }
     }
 
     let slide_ctx = SlideParseContext {
@@ -684,6 +716,7 @@ pub(super) fn parse_single_slide<R: Read + std::io::Seek>(
         background: &background,
         links: Some(&slide_links),
         groups: &[],
+        diagram_view: None,
         choices,
     };
     let slide_part: ParsedSlidePart =
@@ -946,12 +979,14 @@ struct PictureState {
     /// A picture may crop to a custom shape just as it can to a preset one
     /// (issue #872).
     custom_geometry: Vec<crate::ir::Subpath>,
+    /// The same by the path that holds them, where they are painted apart.
+    painted_paths: Vec<PaintedPath>,
     /// What the picture's `<a:effectLst>` states (issue #360).
     effects: Effects,
     /// The outer shadow, where the picture's own frame casts it.
     shadow: Option<Shadow>,
-    /// First `<a:gd>` adjust value inside the picture's prstGeom avLst.
-    prst_adj: Option<f64>,
+    /// The `<a:gd>` values inside the picture's prstGeom avLst.
+    adjustments: Vec<(String, f64)>,
     in_prst_geom: bool,
     svg_blip_embed: Option<String>,
     /// Office 2021 live-feed pictures (PowerPoint Cameo) use cover sizing,
@@ -1166,6 +1201,9 @@ struct ShapeState {
     /// `gradient_fill` is the theme entry `<a:fillRef>` selected rather than
     /// one `<p:spPr>` declared.
     gradient_fill_from_style: bool,
+    /// The picture is the theme's: PowerPoint shows it opaque whatever alpha
+    /// the reference's colour states, but not the plain colour in its place.
+    picture_from_style: bool,
     /// The shape uses the slide background instead of its own fill.
     use_bg_fill: bool,
     /// Fallback text color from `<p:style><a:fontRef>` scheme reference.
@@ -1251,6 +1289,7 @@ impl Default for ShapeState {
             style_fill_alpha: None,
             style_fill_idx: None,
             gradient_fill_from_style: false,
+            picture_from_style: false,
             use_bg_fill: false,
             style_font_color: None,
             style_font_family: None,
@@ -1263,6 +1302,19 @@ impl Default for ShapeState {
 impl ShapeState {
     fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Paint the shape with a picture of the theme's.
+    fn take_style_picture(&mut self, picture: super::style_picture::StylePicture) {
+        self.picture_from_style = true;
+        self.blip_embed = Some(picture.embed);
+        self.blip_alpha = picture.alpha;
+        self.blip_grayscale = picture.grayscale;
+        self.blip_duotone = picture.duotone;
+        self.blip_tones = picture.tones;
+        self.blip_crop = picture.crop;
+        self.blip_tile = picture.tile;
+        self.blip_keeps_to_page = picture.keeps_to_page;
     }
 
     /// Whether anything fills the shape.
@@ -1396,7 +1448,7 @@ fn finalize_shape(
     let paints_style_fill: bool = !shape.use_bg_fill
         && shape.fill.is_none()
         && !shape.explicit_no_fill
-        && shape.blip_embed.is_none()
+        && (shape.blip_embed.is_none() || shape.picture_from_style)
         && shape.pattern_fill.is_none()
         && (shape.gradient_fill.is_none() || shape.gradient_fill_from_style);
     let effective_opacity: Option<f64> = if paints_style_fill {
@@ -1407,7 +1459,7 @@ fn finalize_shape(
     let is_opaque: bool = effective_opacity.is_none_or(|opacity| opacity >= 1.0);
     let effective_gradient_fill = effective_gradient_fill.map(|gradient| GradientFill {
         eased: gradient.eased && is_opaque && !context.choices.not_powerpoint,
-        ..on_shape(gradient, shape, context.choices.not_powerpoint)
+        ..on_shape(gradient, shape, Paint::Fill, context.choices.not_powerpoint)
     });
 
     // The outline is shared by solid/gradient shape paint and by an ordinary
@@ -1442,7 +1494,7 @@ fn finalize_shape(
         .filter(|_| !shape.explicit_no_line)
         .map(|gradient| GradientFill {
             eased: gradient.eased && !context.choices.not_powerpoint,
-            ..on_shape(gradient, shape, context.choices.not_powerpoint)
+            ..on_shape(gradient, shape, Paint::Line, context.choices.not_powerpoint)
         });
     let no_line = BorderSide {
         width: 0.0,
@@ -1506,11 +1558,9 @@ fn finalize_shape(
             cx: shape.cx,
             cy: shape.cy,
             prst_geom: shape.prst_geom.clone(),
-            prst_adj: shape
-                .adjustments
-                .first()
-                .map(|(_, value)| value / 100_000.0),
+            adjustments: shape.adjustments.clone(),
             custom_geometry: shape.custom_geometry.clone(),
+            painted_paths: shape.painted_paths.clone(),
             rotation_deg: shape.rotation_deg,
             ln_width_emu: effective_ln_width_emu,
             // A picture has no gradient outline of its own: see below.
@@ -1522,24 +1572,27 @@ fn finalize_shape(
             shadow: shape.shadow.clone(),
             ..fill
         };
-        if picture.custom_geometry.is_empty() {
-            picture.custom_geometry = preset_clip_path(&picture);
-        }
-        if shape.blip_keeps_to_page && shape.rotation_deg.unwrap_or(0.0) == 0.0 {
+        picture.take_preset_outline();
+        if shape.blip_keeps_to_page && shape.rotation_deg.unwrap_or(0.0) != 0.0 {
+            set_picture_upright(&mut picture);
+        } else if shape.blip_keeps_to_page {
             // The flip turns the outline over, not what fills it.
             let (flip_h, flip_v) = (
                 std::mem::take(&mut picture.flip_h),
                 std::mem::take(&mut picture.flip_v),
             );
-            for (x, y) in (picture.custom_geometry.iter_mut()).flat_map(|path| &mut path.vertices) {
-                *x = if flip_h { 1.0 - *x } else { *x };
-                *y = if flip_v { 1.0 - *y } else { *y };
-            }
+            picture.each_outline(|outline| flip_subpaths(outline, flip_h, flip_v));
+        }
+        let is_freeform: bool = !shape.custom_geometry.is_empty();
+        if is_freeform && shape.blip_tile.is_none() && !shape.use_bg_fill {
+            picture.fit_to_faces();
         }
         let repeated: Option<SlideImageMap> = shape
             .blip_tile
             .filter(|_| !shape.use_bg_fill)
-            .and_then(|tile| repeat_shape_picture(&picture, images, &tile));
+            .and_then(|tile| {
+                repeat_shape_picture(&picture, images, &context.theme.pictures, &tile)
+            });
         if repeated.is_some() {
             (picture.crop, picture.fill_rect) = (None, None);
         }
@@ -1547,7 +1600,8 @@ fn finalize_shape(
         if !shape.use_bg_fill {
             picture.fill_overlay = shape.fill_overlay.take();
         }
-        let (element, picture_warnings) = finalize_picture(&picture, images, warning_context);
+        let (element, picture_warnings) =
+            finalize_picture(&picture, images, &context.theme.pictures, warning_context);
         warnings.extend(picture_warnings);
         element
     } else {
@@ -1794,19 +1848,174 @@ fn finalize_shape(
     elements
 }
 
+/// A shape's outline in shares of its box, turned over by its flips.
+fn flipped_outline(shape: &ShapeState, paint: Paint) -> Vec<Subpath> {
+    let geometry = shape.custom_geometry.is_empty().then(|| {
+        (shape.prst_geom.as_deref())
+            .and_then(|preset| evaluate_preset(preset, shape.cx, shape.cy, &shape.adjustments))
+    });
+    let (whole, painted): (&[Subpath], &[PaintedPath]) = match &geometry {
+        None => (&shape.custom_geometry, &shape.painted_paths),
+        Some(Some(geometry)) => (&geometry.subpaths, &geometry.painted_paths),
+        Some(None) => (&[], &[]),
+    };
+    let mut outline: Vec<Subpath> = match paint {
+        Paint::Fill => faces_of(whole, painted).concat(),
+        Paint::Line => whole.to_vec(),
+    };
+    if outline.is_empty() {
+        outline = whole.to_vec();
+    }
+    if outline.is_empty() {
+        outline.push(whole_box());
+    }
+    flip_subpaths(&mut outline, shape.flip_h, shape.flip_v);
+    outline
+}
+
+/// What a gradient paints. PowerPoint lays a fill's on the paths that are
+/// filled, so that a callout's leader does not widen it, and a line's on all.
+#[derive(Clone, Copy, PartialEq)]
+enum Paint {
+    Fill,
+    Line,
+}
+
+/// The faces an outline fills, each of them even-odd on its own.
+fn faces_of(whole: &[Subpath], painted_paths: &[PaintedPath]) -> Vec<Vec<Subpath>> {
+    if painted_paths.is_empty() {
+        return vec![whole.to_vec()];
+    }
+    (painted_paths.iter())
+        .filter(|path| path.paint.tone != super::custom_geometry::PathTone::Unfilled)
+        .map(|path| path.subpaths.clone())
+        .collect()
+}
+
+/// Set a shape's picture upright (`rotWithShape="0"`): PowerPoint fits it to
+/// the page's box round the turned outline, which then cuts it.
+fn set_picture_upright(picture: &mut PictureState) {
+    if picture.custom_geometry.is_empty()
+        && let Some(geometry) = (picture.prst_geom.as_deref()).and_then(|preset| {
+            evaluate_preset(preset, picture.cx, picture.cy, &picture.adjustments)
+        })
+    {
+        picture.custom_geometry = geometry.subpaths;
+        picture.painted_paths = geometry.painted_paths;
+    }
+    if picture.custom_geometry.is_empty() {
+        picture.custom_geometry = vec![whole_box()];
+    }
+    let size: (f64, f64) = (picture.cx as f64, picture.cy as f64);
+    let rotation_deg: f64 = picture.rotation_deg.unwrap_or(0.0);
+    let (flip_h, flip_v) = (picture.flip_h, picture.flip_v);
+    let mut faces: Vec<Subpath> = picture.faces().concat();
+    flip_subpaths(&mut faces, flip_h, flip_v);
+    let Some([left, top, right, bottom]) = turned_box(&mut faces, size, rotation_deg) else {
+        return;
+    };
+    let (width, height) = (right - left, bottom - top);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    picture.each_outline(|outline| {
+        flip_subpaths(outline, flip_h, flip_v);
+        turned_box(outline, size, rotation_deg);
+        for (x, y) in outline.iter_mut().flat_map(|path| &mut path.vertices) {
+            (*x, *y) = ((*x - left) / width, (*y - top) / height);
+        }
+    });
+    picture.x = picture
+        .x
+        .saturating_add((size.0 / 2.0 + left).round() as i64);
+    picture.y = picture
+        .y
+        .saturating_add((size.1 / 2.0 + top).round() as i64);
+    (picture.cx, picture.cy) = (width.round() as i64, height.round() as i64);
+    picture.prst_geom = None;
+    picture.rotation_deg = None;
+    (picture.flip_h, picture.flip_v) = (false, false);
+}
+
+/// The outline of a rectangle in shares of its box.
+fn whole_box() -> Subpath {
+    Subpath::closed_outline(vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+}
+
 /// The gradient as it lies on the shape, before the shape is turned.
-fn on_shape(gradient: GradientFill, shape: &ShapeState, not_powerpoint: bool) -> GradientFill {
+fn on_shape(
+    gradient: GradientFill,
+    shape: &ShapeState,
+    paint: Paint,
+    not_powerpoint: bool,
+) -> GradientFill {
     if not_powerpoint {
         return gradient.laid_out(shape.cx as f64, shape.cy as f64);
     }
+    let mut size: (f64, f64) = (shape.cx as f64, shape.cy as f64);
+    let rotation_deg: f64 = shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg;
+    // A freeform's gradient is laid on what is drawn, not on its box, and so is
+    // the line of a callout, whose leader runs out of the box.
+    let drawn: Option<[f64; 4]> = (!shape.custom_geometry.is_empty()
+        || paint == Paint::Line && !shape.is_line())
+    .then(|| outline_box(&flipped_outline(shape, paint)))
+    .flatten();
+    let mut page_box: Option<[f64; 4]> = None;
+    if gradient.axis.keeps_to_page && !shape.is_line() {
+        let mut outline: Vec<Subpath> = flipped_outline(shape, paint);
+        if let Some(drawn) = drawn {
+            size = (
+                size.0 * (drawn[2] - drawn[0]),
+                size.1 * (drawn[3] - drawn[1]),
+            );
+            fit_outline(&mut outline, drawn);
+        }
+        page_box = turned_box(&mut outline, size, rotation_deg);
+    }
     let placed = PlacedFill {
-        size: (shape.cx as f64, shape.cy as f64),
-        rotation_deg: shape.rotation_deg.unwrap_or(0.0) - shape.camera_turn_deg,
+        size,
+        rotation_deg,
         flip_h: shape.flip_h,
         flip_v: shape.flip_v,
+        page_box,
     };
     // Points of a line are turned one by one and the box of its paint with them.
-    placed.lay_out(gradient, shape.is_line())
+    let mut gradient: GradientFill = placed.lay_out(gradient, shape.is_line());
+    if let (Some(path), Some([left, top, right, bottom])) = (&mut gradient.path, drawn) {
+        for edges in [&mut path.focus, &mut path.bounds] {
+            let (across, down) = (
+                |x: f64| left + x * (right - left),
+                |y: f64| top + y * (bottom - top),
+            );
+            *edges = [
+                across(edges[0]),
+                down(edges[1]),
+                across(edges[2]),
+                down(edges[3]),
+            ];
+        }
+    }
+    gradient
+}
+
+/// The left, top, right and bottom an outline reaches, if it is one.
+fn outline_box(outline: &[Subpath]) -> Option<[f64; 4]> {
+    let reached = super::preset_geometry::reach(outline);
+    (reached.iter().all(|edge| edge.is_finite()) && reached[0] <= reached[2]).then_some(reached)
+}
+
+/// State an outline in shares of the box it reaches rather than of its own.
+fn fit_outline(outline: &mut [Subpath], [left, top, right, bottom]: [f64; 4]) {
+    let share = |at: f64, from: f64, to: f64| {
+        if to > from {
+            (at - from) / (to - from)
+        } else {
+            0.5
+        }
+    };
+    for (x, y) in outline.iter_mut().flat_map(|path| &mut path.vertices) {
+        (*x, *y) = (share(*x, left, right), share(*y, top, bottom));
+    }
 }
 
 /// The preset an `<a:pattFill>` names, or the one PowerPoint takes for none.
@@ -1826,6 +2035,7 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         "<a:solidFill",
         "<a:gradFill",
         "<a:pattFill",
+        "<a:blipFill",
         "<p:style",
     ]
     .iter()
@@ -1878,6 +2088,19 @@ fn inherit_paint(shape: &mut ShapeState, properties: &str, context: &SlideParseC
         shape.gradient_fill = layer.gradient_fill;
         shape.pattern_fill = layer.pattern_fill;
         shape.fill = layer.fill;
+        if layer.blip_embed.is_some() {
+            shape.blip_embed = layer.blip_embed;
+            shape.blip_keeps_to_page = layer.blip_keeps_to_page;
+            shape.blip_alpha = layer.blip_alpha;
+            shape.blip_grayscale = layer.blip_grayscale;
+            shape.blip_duotone = layer.blip_duotone;
+            shape.blip_tones = layer.blip_tones;
+            shape.blip_crop = layer.blip_crop;
+            shape.blip_crop_margin = layer.blip_crop_margin;
+            shape.blip_fill_rect = layer.blip_fill_rect;
+            shape.blip_tile = layer.blip_tile;
+            shape.fill_overlay = layer.fill_overlay;
+        }
         if shape.opacity.is_none() {
             shape.opacity = layer.opacity;
         }
@@ -1916,7 +2139,7 @@ fn background_behind(
     let down: f64 = (1.0 - inset.top - inset.bottom) * background.height;
     let asset = SlideImageAsset {
         path: NAME.to_string(),
-        data: image.data.to_vec(),
+        data: image.data.clone(),
         source: SlideImageSource::Supported(image.format),
         vml: None,
     };
@@ -1949,6 +2172,7 @@ fn stage_scene(
         width: emu_to_pt(cx),
         height: emu_to_pt(cy),
         rotation_deg: rotation_deg.unwrap_or(0.0),
+        own_turn_deg: 0.0,
     };
     if !scene.faces_viewer() {
         *rotation_deg = None;
@@ -2005,10 +2229,164 @@ fn text_rotation(shape: &ShapeState, text_box: &PptxTextBoxSettings) -> Option<f
     }
 }
 
+/// A picture's bytes as a page shows them.
+#[derive(Debug, Clone)]
+pub(super) struct Drawn {
+    data: ImageBytes,
+    format: ImageFormat,
+    /// The outline is already cut out of it.
+    is_clipped: bool,
+}
+
+/// The picture in the colours its blip asks for.
+fn recolored_picture(pic: &PictureState, asset: &SlideImageAsset, format: ImageFormat) -> Drawn {
+    if pic.blip_color_change.is_none()
+        && pic.blip_duotone.is_none()
+        && !pic.blip_grayscale
+        && pic.blip_tones == PictureTones::default()
+    {
+        return Drawn {
+            data: asset.data.clone(),
+            format,
+            is_clipped: false,
+        };
+    }
+    let (data, format) = match pic.blip_color_change {
+        Some(change) if format == ImageFormat::Svg => (
+            crate::parser::metafile::change_color(&asset.data, change)
+                .unwrap_or_else(|| asset.data.to_vec()),
+            format,
+        ),
+        Some(change) => crate::parser::drawingml::apply_image_color_change(&asset.data, change)
+            .unwrap_or_else(|| (asset.data.to_vec(), format)),
+        None => (asset.data.to_vec(), format),
+    };
+    let two_tone: Option<[Color; 2]> = pic
+        .blip_duotone
+        .or(pic.blip_grayscale.then(|| [Color::black(), Color::white()]));
+    let (data, format) = match two_tone {
+        Some(colors) if format == ImageFormat::Svg => {
+            (recolor_metafile(&data, colors).unwrap_or(data), format)
+        }
+        _ => (data, format),
+    };
+    let (data, format) = match pic.blip_duotone {
+        Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
+            Some(recolored) => (recolored, ImageFormat::Png),
+            None => (data, format),
+        },
+        _ => (data, format),
+    };
+    let (data, format) = if pic.blip_grayscale {
+        crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
+    } else {
+        (data, format)
+    };
+    let (data, format) = match pic.blip_tones.apply(&data) {
+        Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
+        _ => (data, format),
+    };
+    Drawn {
+        data: data.into(),
+        format,
+        is_clipped: false,
+    }
+}
+
+/// The recoloured picture, darkened, thinned and cut out as its shape asks for.
+fn finished_picture(pic: &PictureState, recolored: Drawn) -> Drawn {
+    let is_masked: bool = !pic.custom_geometry.is_empty()
+        || picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments)
+            == Some(ImageClipShape::Ellipse);
+    if !is_masked
+        && pic.fill_overlay.is_none()
+        && pic.blip_alpha.is_none()
+        && !pic.has_live_feed_properties
+    {
+        return recolored;
+    }
+    let mut is_clipped: bool = false;
+    let (data, format) = (recolored.data.to_vec(), recolored.format);
+    let (data, format) = match &pic.fill_overlay {
+        Some(overlay) if format != ImageFormat::Svg => {
+            let size: (f64, f64) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
+            let shown = shown_part(pic.crop, pic.fill_rect);
+            multiply_picture(&data, overlay, size, shown)
+                .map_or((data, format), |darkened| (darkened, ImageFormat::Png))
+        }
+        _ => (data, format),
+    };
+    let (data, format) = match pic.blip_alpha {
+        Some(alpha) if alpha < 1.0 => crate::parser::drawingml::apply_image_alpha(&data, alpha)
+            .unwrap_or_else(|| (data.clone(), format)),
+        _ => (data, format),
+    };
+    // DrawingML `a:stretch` normally scales non-uniformly. PowerPoint
+    // makes Office 2021 live-feed (Cameo) artwork an exception: it
+    // centre-crops the feed to the frame's aspect ratio. Narrow the SVG
+    // first so its later custom-geometry clip still spans the frame
+    // rather than being cropped together with the artwork (issue #976).
+    let data: Vec<u8> = if pic.has_live_feed_properties && format == ImageFormat::Svg {
+        cover_crop_svg_to_aspect_ratio(&data, pic.cx as f64, pic.cy as f64).unwrap_or(data)
+    } else {
+        data
+    };
+    let (data, format) = if is_masked && format != ImageFormat::Svg {
+        fine_enough_to_mask(&data, (emu_to_pt(pic.cx), emu_to_pt(pic.cy))).unwrap_or((data, format))
+    } else {
+        (data, format)
+    };
+    // Typst's corner radius expresses a rounded rectangle and nothing
+    // else, so the crops it cannot draw are clipped out here instead:
+    // baked into the alpha mask for a raster, wrapped in a
+    // `<clipPath>` for an SVG (issue #897).
+    let (data, format) = if !pic.custom_geometry.is_empty() {
+        // A custom geometry has no corner-radius equivalent at all
+        // (issue #872). An SVG has no raster to mask, so it takes the
+        // same path as a `<clipPath>` instead (issue #897).
+        // PowerPoint crops with `a:srcRect` first and clips the
+        // resulting frame second. The renderer applies the crop later,
+        // so the clip written here has to live in the cropped frame's
+        // coordinates or it lands on the pre-crop artwork (#1018).
+        let clipped: Option<(Vec<u8>, ImageFormat)> = if format == ImageFormat::Svg {
+            clip_svg_to_path(&data, &pic.faces(), pic.crop, pic.fill_rect)
+                .map(|svg| (svg, ImageFormat::Svg))
+        } else {
+            apply_path_mask(&data, &pic.faces(), pic.crop, pic.fill_rect)
+        };
+        match clipped {
+            Some(masked) => {
+                is_clipped = true;
+                masked
+            }
+            None => (data, format),
+        }
+    } else if picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments)
+        == Some(ImageClipShape::Ellipse)
+    {
+        // A radius cannot describe a true ellipse on a non-square box.
+        match apply_ellipse_mask(&data, pic.crop, pic.fill_rect) {
+            Some(masked) => {
+                is_clipped = true;
+                masked
+            }
+            None => (data, format),
+        }
+    } else {
+        (data, format)
+    };
+    Drawn {
+        data: data.into(),
+        format,
+        is_clipped,
+    }
+}
+
 /// Finalize a picture element when `</p:pic>` is reached.
 fn finalize_picture(
     pic: &PictureState,
     images: &SlideImageMap,
+    theme_pictures: &ThemePictures,
     warning_context: &str,
 ) -> (Option<FixedElement>, Vec<ConvertWarning>) {
     let (selected_asset, picture_warnings) = select_picture_asset(
@@ -2029,10 +2407,10 @@ fn finalize_picture(
         use crate::ir::{ImageOutlineGeometry, ImageStrokeOutline};
         let geometry: ImageOutlineGeometry = if !pic.custom_geometry.is_empty() {
             ImageOutlineGeometry::Path {
-                subpaths: pic.custom_geometry.clone(),
+                subpaths: pic.stroked_outline(),
             }
         } else {
-            match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+            match picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments) {
                 Some(ImageClipShape::Ellipse) => ImageOutlineGeometry::Ellipse,
                 Some(ImageClipShape::RoundedRect(radius_fraction)) => {
                     ImageOutlineGeometry::RoundedRectangle { radius_fraction }
@@ -2048,114 +2426,42 @@ fn finalize_picture(
     });
     let element = selected_asset.and_then(|asset| {
         asset.format().map(|format| {
-            let mut clip_shape = picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj);
-            let (data, format) = match pic.blip_color_change {
-                Some(change) if format == ImageFormat::Svg => (
-                    crate::parser::metafile::change_color(&asset.data, change)
-                        .unwrap_or_else(|| asset.data.clone()),
-                    format,
-                ),
-                Some(change) => {
-                    crate::parser::drawingml::apply_image_color_change(&asset.data, change)
-                        .unwrap_or_else(|| (asset.data.clone(), format))
-                }
-                None => (asset.data.clone(), format),
-            };
-            let (data, format) = match pic.blip_duotone {
-                Some(colors) if format != ImageFormat::Svg => match recolor(&data, colors) {
-                    Some(recolored) => (recolored, ImageFormat::Png),
-                    None => (data, format),
-                },
-                _ => (data, format),
-            };
-            let (data, format) = if pic.blip_grayscale {
-                crate::parser::drawingml::apply_image_grayscale(&data).unwrap_or((data, format))
-            } else {
-                (data, format)
-            };
-            let (data, format) = match pic.blip_tones.apply(&data) {
-                Some(recolored) if format != ImageFormat::Svg => (recolored, ImageFormat::Png),
-                _ => (data, format),
-            };
-            let (data, format) = match &pic.fill_overlay {
-                Some(overlay) if format != ImageFormat::Svg => {
-                    let size: (f64, f64) = (emu_to_pt(pic.cx), emu_to_pt(pic.cy));
-                    let shown = shown_part(pic.crop, pic.fill_rect);
-                    multiply_picture(&data, overlay, size, shown)
-                        .map_or((data, format), |darkened| (darkened, ImageFormat::Png))
-                }
-                _ => (data, format),
-            };
-            let (data, format) = match pic.blip_alpha {
-                Some(alpha) if alpha < 1.0 => {
-                    crate::parser::drawingml::apply_image_alpha(&data, alpha)
-                        .unwrap_or_else(|| (data.clone(), format))
-                }
-                _ => (data, format),
-            };
-            // DrawingML `a:stretch` normally scales non-uniformly. PowerPoint
-            // makes Office 2021 live-feed (Cameo) artwork an exception: it
-            // centre-crops the feed to the frame's aspect ratio. Narrow the SVG
-            // first so its later custom-geometry clip still spans the frame
-            // rather than being cropped together with the artwork (issue #976).
-            let data: Vec<u8> = if pic.has_live_feed_properties && format == ImageFormat::Svg {
-                cover_crop_svg_to_aspect_ratio(&data, pic.cx as f64, pic.cy as f64).unwrap_or(data)
-            } else {
-                data
-            };
-            let is_masked: bool =
-                !pic.custom_geometry.is_empty() || clip_shape == Some(ImageClipShape::Ellipse);
-            let (data, format) = if is_masked && format != ImageFormat::Svg {
-                fine_enough_to_mask(&data, (emu_to_pt(pic.cx), emu_to_pt(pic.cy)))
-                    .unwrap_or((data, format))
-            } else {
-                (data, format)
-            };
-            // Typst's corner radius expresses a rounded rectangle and nothing
-            // else, so the crops it cannot draw are clipped out here instead:
-            // baked into the alpha mask for a raster, wrapped in a
-            // `<clipPath>` for an SVG (issue #897).
-            let (data, format) = if !pic.custom_geometry.is_empty() {
-                // A custom geometry has no corner-radius equivalent at all
-                // (issue #872). An SVG has no raster to mask, so it takes the
-                // same path as a `<clipPath>` instead (issue #897).
-                // PowerPoint crops with `a:srcRect` first and clips the
-                // resulting frame second. The renderer applies the crop later,
-                // so the clip written here has to live in the cropped frame's
-                // coordinates or it lands on the pre-crop artwork (#1018).
-                let clipped: Option<(Vec<u8>, ImageFormat)> = if format == ImageFormat::Svg {
-                    clip_svg_to_path(&data, &pic.custom_geometry, pic.crop, pic.fill_rect)
-                        .map(|svg| (svg, ImageFormat::Svg))
+            // The bytes' address stands for the picture: the theme keeps them.
+            let made = |settings: &dyn std::fmt::Debug, make: &dyn Fn() -> Drawn| {
+                if pic.blip_embed.as_deref().is_some_and(is_themes) {
+                    theme_pictures.once(settings, || Some(make()))
                 } else {
-                    apply_path_mask(&data, &pic.custom_geometry, pic.crop, pic.fill_rect)
-                };
-                match clipped {
-                    Some(masked) => {
-                        clip_shape = None;
-                        masked
-                    }
-                    None => (data, format),
+                    None
                 }
-            } else if clip_shape == Some(ImageClipShape::Ellipse) {
-                // A radius cannot describe a true ellipse on a non-square box.
-                match apply_ellipse_mask(&data, pic.crop, pic.fill_rect) {
-                    Some(masked) => {
-                        clip_shape = None;
-                        masked
-                    }
-                    None => (data, format),
-                }
-            } else {
-                (data, format)
+                .unwrap_or_else(make)
             };
+            let recolored: Drawn = made(
+                &(
+                    asset.data.as_ptr(),
+                    pic.blip_color_change,
+                    pic.blip_duotone,
+                    pic.blip_grayscale,
+                    pic.blip_tones,
+                ),
+                &|| recolored_picture(pic, &asset, format),
+            );
+            let drawn: Drawn = made(
+                &(
+                    recolored.data.as_ptr(),
+                    (pic.cx, pic.cy, pic.crop, pic.fill_rect),
+                    (&pic.fill_overlay, pic.blip_alpha),
+                    (&pic.prst_geom, &pic.adjustments, pic.faces()),
+                ),
+                &|| finished_picture(pic, recolored.clone()),
+            );
             FixedElement {
                 x: emu_to_pt(pic.x),
                 y: emu_to_pt(pic.y),
                 width: emu_to_pt(pic.cx),
                 height: emu_to_pt(pic.cy),
                 kind: FixedElementKind::Image(ImageData {
-                    data: data.into(),
-                    format,
+                    data: drawn.data,
+                    format: drawn.format,
                     rotation_deg: pic.rotation_deg,
                     flip_h: pic.flip_h,
                     flip_v: pic.flip_v,
@@ -2165,7 +2471,8 @@ fn finalize_picture(
                     stroke: stroke.clone(),
                     stroke_outline: stroke_outline.clone(),
                     alignment: None,
-                    clip_shape,
+                    clip_shape: picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments)
+                        .filter(|_| !drawn.is_clipped),
                     fill_rect: pic.fill_rect,
                     shadow: pic.shadow.clone(),
                     paragraph_spacing: None,
@@ -2206,13 +2513,26 @@ fn is_opaque_picture(element: &FixedElement) -> bool {
 fn repeat_shape_picture(
     picture: &PictureState,
     images: &SlideImageMap,
+    theme_pictures: &ThemePictures,
     tile: &PictureTile,
 ) -> Option<SlideImageMap> {
     let rid: &String = picture.blip_embed.as_ref()?;
     let asset = images.get(rid)?;
     let size: (f64, f64) = (emu_to_pt(picture.cx), emu_to_pt(picture.cy));
-    let data: Vec<u8> = repeat_picture(&asset.data, picture.crop, tile, size)?;
-    Some(png_in_place_of(rid, asset, data))
+    let make = || {
+        Some(Drawn {
+            data: repeat_picture(&asset.data, picture.crop, tile, size)?.into(),
+            format: ImageFormat::Png,
+            is_clipped: false,
+        })
+    };
+    let repeated: Drawn = if is_themes(rid) {
+        let settings = (asset.data.as_ptr(), picture.crop, tile, size);
+        theme_pictures.once(&settings, make)?
+    } else {
+        make()?
+    };
+    Some(png_in_place_of(rid, asset, repeated.data))
 }
 
 /// Where in its frame, across and down as shares of it, a picture's two sides
@@ -2230,7 +2550,7 @@ fn shown_part(crop: Option<ImageCrop>, inset: Option<crate::ir::ImageFillRect>) 
     })
 }
 
-fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: Vec<u8>) -> SlideImageMap {
+fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: ImageBytes) -> SlideImageMap {
     let png = SlideImageAsset {
         path: asset.path.clone(),
         data,
@@ -2240,38 +2560,73 @@ fn png_in_place_of(rid: &str, asset: &SlideImageAsset, data: Vec<u8>) -> SlideIm
     SlideImageMap::from([(rid.to_string(), png)])
 }
 
-/// The outline a preset other than the plain, rounded and elliptic ones crops
-/// a picture to; empty when there is none.
-fn preset_clip_path(pic: &PictureState) -> Vec<crate::ir::Subpath> {
-    let Some(preset) = pic.prst_geom.as_deref().filter(|&preset| {
-        preset != "rect" && picture_clip_shape(Some(preset), pic.prst_adj).is_none()
-    }) else {
-        return Vec::new();
-    };
-    let adjusts: Vec<f64> = pic
-        .prst_adj
-        .map(|value| value * 100_000.0)
-        .into_iter()
-        .collect();
-    match super::shapes::prst_to_shape_kind(
-        preset,
-        emu_to_pt(pic.cx),
-        emu_to_pt(pic.cy),
-        false,
-        false,
-        ArrowHead::None,
-        ArrowHead::None,
-        &adjusts,
-    ) {
-        ShapeKind::Polygon { vertices } => vec![crate::ir::Subpath::closed_outline(vertices)],
-        ShapeKind::Path { subpaths } => subpaths,
-        // No outline of our own: the preset's definition has it.
-        _ => super::cached_presets::preset_outline(
-            preset,
-            pic.prst_adj,
-            pic.cx as f64,
-            pic.cy as f64,
-        ),
+impl PictureState {
+    /// Take the outline of a preset other than the plain, rounded and elliptic
+    /// ones, which crops the picture too.
+    fn take_preset_outline(&mut self) {
+        if !self.custom_geometry.is_empty() {
+            return;
+        }
+        if let Some(preset) = self.prst_geom.as_deref().filter(|&preset| {
+            preset != "rect" && picture_clip_shape(Some(preset), &self.adjustments).is_none()
+        }) && let Some(geometry) = evaluate_preset(preset, self.cx, self.cy, &self.adjustments)
+        {
+            self.custom_geometry = geometry.subpaths;
+            self.painted_paths = geometry.painted_paths;
+        }
+    }
+
+    /// Change the outline in both the forms it is held in.
+    fn each_outline(&mut self, change: impl Fn(&mut Vec<Subpath>)) {
+        change(&mut self.custom_geometry);
+        for path in &mut self.painted_paths {
+            change(&mut path.subpaths);
+        }
+    }
+
+    /// The faces the picture shows on, each filled even-odd on its own: an eye
+    /// on a face, or an icon on its button, cuts no hole.
+    fn faces(&self) -> Vec<Vec<Subpath>> {
+        faces_of(&self.custom_geometry, &self.painted_paths)
+    }
+
+    /// Fit the picture that fills a freeform to what is drawn of it, as
+    /// PowerPoint does, rather than to its box.
+    fn fit_to_faces(&mut self) {
+        let Some(drawn) = outline_box(&self.faces().concat())
+            .filter(|[left, top, right, bottom]| right > left && bottom > top)
+        else {
+            return;
+        };
+        let [left, top, right, bottom] = drawn;
+        let (width, height) = (self.cx as f64, self.cy as f64);
+        // From the middle of the box to the middle of what is drawn, which
+        // turns and flips about the former.
+        let mirrored = |shift: f64, flip: bool| if flip { -shift } else { shift };
+        let (dx, dy) = (
+            mirrored(((left + right) / 2.0 - 0.5) * width, self.flip_h),
+            mirrored(((top + bottom) / 2.0 - 0.5) * height, self.flip_v),
+        );
+        let (sin, cos) = (self.rotation_deg.unwrap_or(0.0)).to_radians().sin_cos();
+        let (cx, cy) = (width * (right - left), height * (bottom - top));
+        let place = |at: i64, own: f64, shift: f64, fitted: f64| {
+            at.saturating_add(((own - fitted) / 2.0 + shift).round() as i64)
+        };
+        self.x = place(self.x, width, dx * cos - dy * sin, cx);
+        self.y = place(self.y, height, dx * sin + dy * cos, cy);
+        (self.cx, self.cy) = (cx.round() as i64, cy.round() as i64);
+        self.each_outline(|outline| fit_outline(outline, drawn));
+    }
+
+    /// What the picture's line follows.
+    fn stroked_outline(&self) -> Vec<Subpath> {
+        if self.painted_paths.is_empty() {
+            return self.custom_geometry.clone();
+        }
+        (self.painted_paths.iter())
+            .filter(|path| path.paint.stroked)
+            .flat_map(|path| path.subpaths.clone())
+            .collect()
     }
 }
 
@@ -2350,7 +2705,7 @@ fn missing_picture(pic: &mut PictureState, warning_context: &str) -> Option<Fixe
     }
     let asset = SlideImageAsset {
         path: NAME.to_string(),
-        data: super::picture_style::blank_picture(width, height),
+        data: super::picture_style::blank_picture(width, height).into(),
         source: SlideImageSource::Supported(ImageFormat::Svg),
         vml: None,
     };
@@ -2362,8 +2717,9 @@ fn missing_picture(pic: &mut PictureState, warning_context: &str) -> Option<Fixe
     pic.blip_tones = PictureTones::default();
     (pic.crop, pic.fill_rect, pic.prst_geom) = (None, None, None);
     pic.custom_geometry.clear();
+    pic.painted_paths.clear();
     let images = SlideImageMap::from([(NAME.to_string(), asset)]);
-    finalize_picture(pic, &images, warning_context).0
+    finalize_picture(pic, &images, &ThemePictures::default(), warning_context).0
 }
 
 /// What PowerPoint paints under a picture: its own fill.
@@ -2376,7 +2732,7 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
         return None;
     }
     let kind = if pic.custom_geometry.is_empty() {
-        match picture_clip_shape(pic.prst_geom.as_deref(), pic.prst_adj) {
+        match picture_clip_shape(pic.prst_geom.as_deref(), &pic.adjustments) {
             Some(ImageClipShape::Ellipse) => ShapeKind::Ellipse,
             Some(ImageClipShape::RoundedRect(radius_fraction)) => {
                 ShapeKind::RoundedRectangle { radius_fraction }
@@ -2385,7 +2741,7 @@ fn picture_backdrop(pic: &PictureState) -> Option<FixedElement> {
         }
     } else {
         ShapeKind::Path {
-            subpaths: pic.custom_geometry.clone(),
+            subpaths: super::face_union::union(&pic.faces()),
         }
     };
     Some(FixedElement {
@@ -2446,17 +2802,21 @@ fn parse_color_change(
     })
 }
 
+/// More adjustments than any preset has.
+const MAX_ADJUSTMENTS: usize = 16;
+
 /// Map a picture's preset geometry to a renderable clip shape
 /// (PowerPoint "crop to shape"); unsupported geometries clip nothing.
 fn picture_clip_shape(
     prst: Option<&str>,
-    adjust: Option<f64>,
+    adjustments: &[(String, f64)],
 ) -> Option<crate::ir::ImageClipShape> {
+    let adjust: f64 = (adjustments.first()).map_or(0.16667, |(_, value)| value / 100_000.0);
     match prst? {
         "ellipse" => Some(crate::ir::ImageClipShape::Ellipse),
-        "roundRect" | "round1Rect" | "round2SameRect" => Some(
-            crate::ir::ImageClipShape::RoundedRect(adjust.unwrap_or(0.16667).clamp(0.0, 0.5)),
-        ),
+        "roundRect" => Some(crate::ir::ImageClipShape::RoundedRect(
+            adjust.clamp(0.0, 0.5),
+        )),
         _ => None,
     }
 }
@@ -2620,15 +2980,12 @@ fn crop_kept_fractions(crop: Option<ImageCrop>) -> Option<(f64, f64, f64, f64)> 
 /// alone rather than clipping it against guessed units.
 fn clip_svg_to_path(
     data: &[u8],
-    subpaths: &[crate::ir::Subpath],
+    faces: &[Vec<Subpath>],
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<Vec<u8>> {
     use std::fmt::Write as _;
 
-    if subpaths.is_empty() {
-        return None;
-    }
     let text: &str = std::str::from_utf8(data).ok()?;
     let open_end: usize = text.find('>')?;
     if !text[..open_end].trim_start().starts_with("<svg") {
@@ -2658,10 +3015,15 @@ fn clip_svg_to_path(
         height * kept_height,
     );
 
+    // One path, whatever the faces: with a path for each the PDF writer cuts by
+    // a mask, which leaves seams and which PDF/A-1b forbids. A clip region is an
+    // area however the geometry ended, so every subpath closes here whether or
+    // not it stated `a:close`.
     let mut path: String = String::new();
-    // A clip region is an area however the geometry ended, so every subpath
-    // closes here whether or not it stated `a:close`.
-    for subpath in subpaths.iter().filter(|path| path.vertices.len() >= 3) {
+    for subpath in super::face_union::union(faces)
+        .iter()
+        .filter(|path| path.vertices.len() >= 3)
+    {
         for (index, (fx, fy)) in subpath.vertices.iter().enumerate() {
             let _ = write!(
                 path,
@@ -2674,15 +3036,21 @@ fn clip_svg_to_path(
         path.push_str("Z ");
     }
     let path: &str = path.trim_end();
-    if path.is_empty() {
+    // No face at all, as in a connector, shows nothing of the picture.
+    if path.is_empty() && !faces.is_empty() {
         return None;
     }
+    let clip: String = if path.is_empty() {
+        String::new()
+    } else {
+        format!("<path clip-rule=\"evenodd\" d=\"{path}\"/>")
+    };
 
-    let mut out: String = String::with_capacity(text.len() + path.len() + 128);
+    let mut out: String = String::with_capacity(text.len() + clip.len() + 128);
     out.push_str(&text[..=open_end]);
     let _ = write!(
         out,
-        "<clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\"><path clip-rule=\"evenodd\" d=\"{path}\"/></clipPath><g clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\">"
+        "<clipPath id=\"o2pPicClip\" clipPathUnits=\"userSpaceOnUse\">{clip}</clipPath><g clip-path=\"url(#o2pPicClip)\" clip-rule=\"evenodd\">"
     );
     out.push_str(&text[open_end + 1..close]);
     out.push_str("</g>");
@@ -2804,30 +3172,41 @@ fn format_svg_number(value: f64) -> String {
 /// and Typst's corner radius cannot express those, so the clip is baked into
 /// the alpha channel the same way [`apply_ellipse_mask`] bakes an ellipse.
 ///
-/// Subpaths are normalized to 0..1 of the picture box and filled even-odd, so
-/// an inner boundary carves a hole (issues #866, #870).
+/// Subpaths are normalized to 0..1 of the picture box and each face is filled
+/// even-odd, so an inner boundary carves a hole (issues #866, #870).
 fn apply_path_mask(
     data: &[u8],
-    subpaths: &[crate::ir::Subpath],
+    faces: &[Vec<Subpath>],
     crop: Option<ImageCrop>,
     fill_rect: Option<crate::ir::ImageFillRect>,
 ) -> Option<(Vec<u8>, ImageFormat)> {
     let decoded = image::load_from_memory(data).ok()?;
     let mut rgba = decoded.into_rgba8();
     let (width, height) = rgba.dimensions();
-    if width == 0 || height == 0 || subpaths.is_empty() {
+    if width == 0 || height == 0 {
         return None;
     }
     // The renderer crops the bitmap after this mask is baked, so the path is
     // evaluated in the cropped frame's coordinates: a full-bitmap mapping
     // would clip the pre-crop artwork instead (issue #1018).
     let (frame_x, frame_y, frame_w, frame_h) = picture_mask_source_frame(crop, fill_rect);
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let px = ((f64::from(x) + 0.5) / f64::from(width) - frame_x) / frame_w;
+    let mut row_faces: Vec<Vec<f64>> = vec![Vec::new(); faces.len()];
+    for (y, row) in rgba.enumerate_rows_mut() {
         let py = ((f64::from(y) + 0.5) / f64::from(height) - frame_y) / frame_h;
-        if !point_is_inside_even_odd(subpaths, px, py) {
-            pixel[3] = 0;
+        for (crossings, face) in row_faces.iter_mut().zip(faces) {
+            row_crossings(face, py, crossings);
         }
+        row_faces.retain(|crossings| !crossings.is_empty());
+        for (x, _, pixel) in row {
+            let px = ((f64::from(x) + 0.5) / f64::from(width) - frame_x) / frame_w;
+            // Inside a face where an odd number of its edges lie further on.
+            if !(row_faces.iter())
+                .any(|face| (face.len() - face.partition_point(|&at| at <= px)) % 2 == 1)
+            {
+                pixel[3] = 0;
+            }
+        }
+        row_faces.resize_with(faces.len(), Vec::new);
     }
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(rgba)
@@ -2836,32 +3215,28 @@ fn apply_path_mask(
     Some((out.into_inner(), ImageFormat::Png))
 }
 
-/// Whether a point falls inside a set of subpaths under the even-odd rule:
-/// cast a ray and count the edges it crosses.
+/// Where a horizontal line at `py` crosses the edges of `subpaths`, from left
+/// to right.
 ///
 /// Each subpath is treated as closed, as a filled region is: DrawingML closes
 /// an unclosed outline to fill it and only leaves it open for the stroke.
-fn point_is_inside_even_odd(subpaths: &[crate::ir::Subpath], px: f64, py: f64) -> bool {
-    let mut crossings: usize = 0;
-    for subpath in subpaths {
-        let vertices: &[(f64, f64)] = &subpath.vertices;
+fn row_crossings(subpaths: &[Subpath], py: f64, crossings: &mut Vec<f64>) {
+    crossings.clear();
+    for vertices in subpaths.iter().map(|path| &path.vertices) {
         if vertices.len() < 3 {
             continue;
         }
         for index in 0..vertices.len() {
             let (x1, y1) = vertices[index];
             let (x2, y2) = vertices[(index + 1) % vertices.len()];
-            // A horizontal edge cannot be crossed by a horizontal ray, and the
+            // A horizontal edge cannot be crossed by a horizontal line, and the
             // half-open test keeps a vertex from counting twice.
             if (y1 > py) != (y2 > py) {
-                let t: f64 = (py - y1) / (y2 - y1);
-                if px < x1 + t * (x2 - x1) {
-                    crossings += 1;
-                }
+                crossings.push(x1 + (py - y1) / (y2 - y1) * (x2 - x1));
             }
         }
     }
-    crossings % 2 == 1
+    crossings.sort_unstable_by(f64::total_cmp);
 }
 
 /// Apply a parsed solid fill color to the appropriate target based on the current context.
@@ -3057,6 +3432,8 @@ pub(super) struct SlideParseContext<'a> {
     pub(super) links: Option<&'a super::links::PartLinks<'a>>,
     /// The groups around the shapes being parsed, outermost first.
     pub(super) groups: &'a [super::group_frame::GroupFrame],
+    /// How the diagram being parsed is seen as a whole.
+    pub(super) diagram_view: Option<&'a DiagramView>,
     pub(super) choices: SlideChoices,
 }
 
@@ -3481,13 +3858,15 @@ impl<'a> SlideXmlParser<'a> {
             b"custGeom" if self.in_pic && self.pic.in_sp_pr => {
                 // `<a:xfrm>` precedes the geometry in `<p:spPr>`, so the box a
                 // guide formula measures against is already known.
-                self.pic.custom_geometry = super::custom_geometry::parse_custom_geometry(
+                let geometry = super::custom_geometry::parse_custom_geometry_with_text_rect(
                     reader,
                     super::geometry_guides::ShapeExtent::new(
                         self.pic.cx as f64,
                         self.pic.cy as f64,
                     ),
                 );
+                self.pic.custom_geometry = geometry.subpaths;
+                self.pic.painted_paths = geometry.painted_paths;
             }
             b"duotone" if self.in_pic => {
                 self.pic.blip_duotone = read_duotone(reader, self.ctx.theme, self.ctx.color_map);
@@ -3520,12 +3899,13 @@ impl<'a> SlideXmlParser<'a> {
                 }
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.prst_adj.is_none()
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
+                    && let Some(name) = get_attr_str(e, b"name")
                     && let Some(formula) = get_attr_str(e, b"fmla")
                     && let Some(value) = formula.strip_prefix("val ")
                     && let Ok(value) = value.trim().parse::<f64>()
                 {
-                    self.pic.prst_adj = Some(value / 100_000.0);
+                    self.pic.adjustments.push((name, value));
                 }
             }
             b"prstGeom" if self.shape.in_sp_pr => {
@@ -4292,12 +4672,13 @@ impl<'a> SlideXmlParser<'a> {
                 self.pic.prst_geom = get_attr_str(e, b"prst");
             }
             b"gd" if self.in_pic && self.pic.in_prst_geom => {
-                if self.pic.prst_adj.is_none()
+                if self.pic.adjustments.len() < MAX_ADJUSTMENTS
+                    && let Some(name) = get_attr_str(e, b"name")
                     && let Some(formula) = get_attr_str(e, b"fmla")
                     && let Some(value) = formula.strip_prefix("val ")
                     && let Ok(value) = value.trim().parse::<f64>()
                 {
-                    self.pic.prst_adj = Some(value / 100_000.0);
+                    self.pic.adjustments.push((name, value));
                 }
             }
             // `<a:effectLst/>` carries no effect, but stating it is how a
@@ -4757,16 +5138,21 @@ impl<'a> SlideXmlParser<'a> {
                         && !self.shape.explicit_no_fill
                         && !self.shape.use_bg_fill
                         && let Some(fill_idx) = self.shape.style_fill_idx.take()
-                        && let Some((color, gradient)) = resolve_fill_ref(
-                            fill_idx,
-                            self.shape.style_fill_color,
-                            self.ctx.theme,
-                            self.ctx.color_map,
-                        )
                     {
-                        self.shape.style_fill_color = color.or(self.shape.style_fill_color);
-                        self.shape.gradient_fill_from_style = gradient.is_some();
-                        self.shape.gradient_fill = gradient;
+                        let base_color: Option<Color> = self.shape.style_fill_color;
+                        let (theme, color_map) = (self.ctx.theme, self.ctx.color_map);
+                        if let Some((color, gradient)) =
+                            resolve_fill_ref(fill_idx, base_color, theme, color_map)
+                        {
+                            self.shape.style_fill_color = color.or(base_color);
+                            self.shape.gradient_fill_from_style = gradient.is_some();
+                            self.shape.gradient_fill = gradient;
+                        } else if let Some(picture) =
+                            style_picture(fill_idx, base_color, theme, color_map)
+                                .filter(|picture| self.ctx.images.contains_key(&picture.embed))
+                        {
+                            self.shape.take_style_picture(picture);
+                        }
                     }
                     // A slide placeholder inherits its shape properties from
                     // the layout's matching copy, so a template's colour band
@@ -4825,6 +5211,7 @@ impl<'a> SlideXmlParser<'a> {
                     {
                         self.shape.custom_geometry = inherited.subpaths.to_vec();
                         self.shape.painted_paths = inherited.painted_paths.to_vec();
+                        self.shape.custom_text_rect = inherited.text_rect;
                         // Mirror the slide-side custGeom convention: a preset
                         // name when the layer stated one, otherwise the
                         // rectangle fallback that guards a degenerate path.
@@ -4840,18 +5227,32 @@ impl<'a> SlideXmlParser<'a> {
                         }
                         let is_filled: bool = self.shape.is_filled();
                         let authored_turn: Option<f64> = self.shape.rotation_deg;
-                        let staged = stage_scene(
-                            self.shape
-                                .scene
-                                .take()
-                                .filter(|scene| {
-                                    self.shape.cached_text_transform.is_none()
-                                        || scene.faces_viewer()
-                                })
-                                .filter(|_| !self.ctx.choices.not_powerpoint),
-                            (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
-                            &mut self.shape.rotation_deg,
-                        );
+                        let staged = if let Some(view) = self
+                            .ctx
+                            .diagram_view
+                            .filter(|_| !self.ctx.choices.not_powerpoint)
+                        {
+                            // A shape stands in the scene of its diagram.
+                            let scene = self.shape.scene.take().unwrap_or_default();
+                            let frame = SceneFrame {
+                                own_turn_deg: self.shape.rotation_deg.take().unwrap_or(0.0),
+                                ..view.frame
+                            };
+                            Some((scene.seen_as(&view.scene), frame))
+                        } else {
+                            stage_scene(
+                                self.shape
+                                    .scene
+                                    .take()
+                                    .filter(|scene| {
+                                        self.shape.cached_text_transform.is_none()
+                                            || scene.faces_viewer()
+                                    })
+                                    .filter(|_| !self.ctx.choices.not_powerpoint),
+                                (self.shape.x, self.shape.y, self.shape.cx, self.shape.cy),
+                                &mut self.shape.rotation_deg,
+                            )
+                        };
                         if let Some((scene, _)) = &staged {
                             if scene.faces_viewer() {
                                 self.shape.camera_turn_deg = scene.flat_turn();
@@ -5181,6 +5582,7 @@ impl<'a> SlideXmlParser<'a> {
                     )
                 {
                     self.pic.custom_geometry = inherited.subpaths.to_vec();
+                    self.pic.painted_paths = inherited.painted_paths.to_vec();
                     self.pic.prst_geom = Some(inherited.preset.unwrap_or("rect").to_string());
                 }
                 self.pic.place_in_groups(self.ctx.groups);
@@ -5203,13 +5605,15 @@ impl<'a> SlideXmlParser<'a> {
                     effects.relief = scene.picture_relief();
                 }
                 self.pic.fill_rect = self.pic.fill_rect.or(self.pic.crop_margin);
-                if self.pic.custom_geometry.is_empty() {
-                    self.pic.custom_geometry = preset_clip_path(&self.pic);
-                }
+                self.pic.take_preset_outline();
                 let is_missing: bool = is_missing_picture(&self.pic, self.ctx.images);
                 let backdrop = picture_backdrop(&self.pic).filter(|_| !is_missing);
-                let (mut element, picture_warnings) =
-                    finalize_picture(&self.pic, self.ctx.images, self.ctx.warning_context);
+                let (mut element, picture_warnings) = finalize_picture(
+                    &self.pic,
+                    self.ctx.images,
+                    &self.ctx.theme.pictures,
+                    self.ctx.warning_context,
+                );
                 // An opaque, upright picture's frame casts the shadow; any other
                 // casts it from what it shows.
                 let rotation_deg: f64 = self.pic.rotation_deg.or(authored_turn).unwrap_or(0.0);
@@ -5332,8 +5736,12 @@ impl<'a> SlideXmlParser<'a> {
             picture.ln_color = Some(stroke.color);
             picture.ln_width_emu = (stroke.width * 12_700.0).round() as i64;
         }
-        let (element, warnings) =
-            finalize_picture(&picture, self.ctx.images, self.ctx.warning_context);
+        let (element, warnings) = finalize_picture(
+            &picture,
+            self.ctx.images,
+            &self.ctx.theme.pictures,
+            self.ctx.warning_context,
+        );
         self.warnings.extend(warnings);
         self.elements.extend(element);
     }
@@ -5590,7 +5998,13 @@ fn observe_click_action(
 
 #[cfg(test)]
 mod picture_mask_tests {
-    use super::{apply_path_mask, clip_svg_to_path, point_is_inside_even_odd};
+    use super::{apply_path_mask, clip_svg_to_path, row_crossings};
+
+    fn point_is_inside_even_odd(subpaths: &[crate::ir::Subpath], px: f64, py: f64) -> bool {
+        let mut crossings: Vec<f64> = Vec::new();
+        row_crossings(subpaths, py, &mut crossings);
+        crossings.iter().filter(|&&x| px < x).count() % 2 == 1
+    }
     use crate::config::ConvertOptions;
     use crate::ir::{FixedElementKind, ImageCrop, ImageFormat, Page};
     use crate::parser::Parser as _;
@@ -5610,7 +6024,7 @@ mod picture_mask_tests {
             (0.0, 1.0),
         ])];
         let out =
-            clip_svg_to_path(SVG.as_bytes(), &triangle, None, None).expect("the SVG is clipped");
+            clip_svg_to_path(SVG.as_bytes(), &[triangle], None, None).expect("the SVG is clipped");
         let text = String::from_utf8(out).expect("still an SVG");
 
         assert!(text.contains("<clipPath"), "a clipPath is added: {text}");
@@ -5647,7 +6061,7 @@ mod picture_mask_tests {
             (1.0, 0.0),
             (0.0, 1.0),
         ])];
-        assert!(clip_svg_to_path(NO_BOX.as_bytes(), &triangle, None, None).is_none());
+        assert!(clip_svg_to_path(NO_BOX.as_bytes(), &[triangle], None, None).is_none());
     }
 
     /// The unit square, and a smaller square inside it.
@@ -5743,7 +6157,7 @@ mod picture_mask_tests {
             right: 0.25,
             bottom: 0.0,
         };
-        let out = clip_svg_to_path(SVG.as_bytes(), &triangle, Some(crop), None)
+        let out = clip_svg_to_path(SVG.as_bytes(), &[triangle], Some(crop), None)
             .expect("the SVG is clipped");
         let text = String::from_utf8(out).expect("still an SVG");
         // The kept region is x 25..75 of the 100 x 50 viewBox.
@@ -5768,7 +6182,7 @@ mod picture_mask_tests {
             right: 0.7,
             bottom: 0.0,
         };
-        let out = clip_svg_to_path(SVG.as_bytes(), &triangle, Some(crop), None)
+        let out = clip_svg_to_path(SVG.as_bytes(), &[triangle], Some(crop), None)
             .expect("the SVG is clipped");
         let text = String::from_utf8(out).expect("still an SVG");
         assert!(
@@ -5802,8 +6216,13 @@ mod picture_mask_tests {
             (0.5, 1.0),
             (0.0, 1.0),
         ])];
-        let (data, _format) = apply_path_mask(&png.into_inner(), &half, Some(crop), None)
-            .expect("the raster is masked");
+        let (data, _format) = apply_path_mask(
+            &png.into_inner(),
+            std::slice::from_ref(&half),
+            Some(crop),
+            None,
+        )
+        .expect("the raster is masked");
         let masked = image::load_from_memory(&data).expect("decode").into_rgba8();
         assert_eq!(
             masked.get_pixel(4, 4)[3],
@@ -5879,7 +6298,8 @@ mod picture_mask_tests {
             left: -0.5,
             ..crate::ir::ImageFillRect::default()
         });
-        let svg = clip_svg_to_path(SVG.as_bytes(), &half, crop, fill).unwrap();
+        let svg =
+            clip_svg_to_path(SVG.as_bytes(), std::slice::from_ref(&half), crop, fill).unwrap();
         let svg = std::str::from_utf8(&svg).unwrap();
         assert!(
             svg.contains("M 50 0 L 75 0 L 75 50 L 50 50 Z"),
@@ -5890,7 +6310,8 @@ mod picture_mask_tests {
         image::DynamicImage::ImageRgba8(original)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let masked = apply_path_mask(&png.into_inner(), &half, crop, fill).unwrap();
+        let masked =
+            apply_path_mask(&png.into_inner(), std::slice::from_ref(&half), crop, fill).unwrap();
         let masked = image::load_from_memory(&masked.0).unwrap().into_rgba8();
         assert_eq!(
             masked.get_pixel(5, 4)[3],

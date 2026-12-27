@@ -24,7 +24,37 @@ fn placed(rotation_deg: f64, flip_h: bool, flip_v: bool) -> PlacedFill {
         rotation_deg,
         flip_h,
         flip_v,
+        page_box: None,
     }
+}
+
+/// PowerPoint measures the page's box round the outline: half of a square cut
+/// along its diagonal and turned by 45 degrees is half as high.
+#[test]
+fn a_gradient_that_keeps_to_the_page_runs_over_the_outlines_box() {
+    let mut half = [Subpath::closed_outline(vec![
+        (0.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+    ])];
+    let page_box = turned_box(&mut half, (100.0, 100.0), -45.0);
+    let [left, top, right, bottom] = page_box.expect("a box");
+    let reach = 50.0 * 2.0_f64.sqrt();
+    for (edge, expected) in [(left, -reach), (top, 0.0), (right, reach), (bottom, reach)] {
+        assert!((edge - expected).abs() < 1e-9, "{edge} {expected}");
+    }
+    let fill = PlacedFill {
+        size: (100.0, 100.0),
+        page_box,
+        ..placed(-45.0, false, false)
+    };
+    let (from, to) = fill.lay_out(gradient(90.0, true), false).window.unwrap();
+    // The upper half of the square lies before the gradient starts.
+    assert!(
+        (from + 1.0).abs() < 1e-9 && (to - 1.0).abs() < 1e-9,
+        "{from} {to}"
+    );
+    assert_eq!(turned_box(&mut [], (1.0, 1.0), 45.0), None);
 }
 
 #[test]

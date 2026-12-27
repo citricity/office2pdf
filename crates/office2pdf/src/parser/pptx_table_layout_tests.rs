@@ -320,3 +320,21 @@ fn patterns_start_where_their_cell_lies_on_the_page() {
     assert_eq!(origin(1), Some((table.column_widths[0], 0.0)));
     assert_eq!(origin(3), Some((table.column_widths[0], 30.0)));
 }
+
+#[test]
+fn a_cell_keeps_its_diagonals_and_the_ends_of_its_dots() {
+    let red = stated_line("lnTlToBr", 1.5, "FF0000");
+    let dots = r#"<a:lnB w="12700" cap="rnd"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:prstDash val="dot"/></a:lnB>"#;
+    let crossed = cell("", &format!("<a:tcPr>{dots}{red}</a:tcPr>"), "a");
+    let table = table("<a:tblPr/>", 1, &[vec![crossed]]);
+    let [Some((falling, None)), None] = &table.cells[0].diagonals else {
+        panic!("{:?}", table.cells[0].diagonals);
+    };
+    assert_eq!((falling.width, falling.color), (1.5, Color::new(255, 0, 0)));
+    let bottom = table
+        .lines
+        .iter()
+        .find(|line| !line.vertical && line.index == 1)
+        .unwrap();
+    assert_eq!(bottom.side.cap, LineCap::Round);
+}

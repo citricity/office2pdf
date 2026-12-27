@@ -125,9 +125,56 @@ pub(super) fn value_scale(
     thinned_for_label_density(chart, role, scale, (low, high), run)
 }
 
-/// Draw the bubbles of series `at`. The largest of the chart is as wide as a
-/// share of the shorter side of `room`, what the title, the legend and the
-/// axis titles leave of the chart.
+/// How large the bubbles of a chart are.
+pub(super) struct Radii<'a> {
+    bubbles: &'a crate::ir::ChartBubbles,
+    /// The largest size there is, and the width of its bubble.
+    largest: f64,
+    widest: f64,
+}
+
+impl<'a> Radii<'a> {
+    /// The largest bubble of `chart` is as wide as a share of the shorter side
+    /// of `room`, what the title, the legend and the axis titles leave of it.
+    pub(super) fn new(chart: &'a Chart, room: (f64, f64)) -> Self {
+        let bubbles: &crate::ir::ChartBubbles = &chart.axis_details.bubbles;
+        let share: f64 = 0.3 * scale_of(chart);
+        Radii {
+            bubbles,
+            largest: (chart.series.iter())
+                .flat_map(|series| series.bubble_sizes.iter().copied())
+                .filter_map(|size| shown(bubbles, size))
+                .fold(0.0, f64::max),
+            widest: (room.0.min(room.1) - MARGIN_PT).max(0.0) * share / (1.0 + share),
+        }
+    }
+
+    /// The radius of one bubble, if it is drawn.
+    pub(super) fn of(&self, series: &ChartSeries, index: usize) -> Option<f64> {
+        let part: f64 = match series.bubble_sizes.get(index).copied() {
+            Some(size) if size.is_finite() => shown(self.bubbles, size)? / self.largest,
+            _ => 1.0,
+        };
+        let part: f64 = if self.bubbles.by_width {
+            part
+        } else {
+            part.sqrt()
+        };
+        Some(self.widest / 2.0 * part)
+    }
+}
+
+/// The size a bubble shows, if any.
+fn shown(bubbles: &crate::ir::ChartBubbles, size: f64) -> Option<f64> {
+    let size: f64 = if bubbles.show_negative {
+        size.abs()
+    } else {
+        size
+    };
+    (size.is_finite() && size > 0.0).then_some(size)
+}
+
+/// Draw the bubbles of series `at`.
 pub(super) fn write_series(
     out: &mut String,
     chart: &Chart,
@@ -136,38 +183,14 @@ pub(super) fn write_series(
     room: (f64, f64),
     position: impl Fn(usize) -> Option<(f64, f64)>,
 ) {
-    let bubbles: &crate::ir::ChartBubbles = &chart.axis_details.bubbles;
-    let shown = |size: f64| -> Option<f64> {
-        let size: f64 = if bubbles.show_negative {
-            size.abs()
-        } else {
-            size
-        };
-        (size.is_finite() && size > 0.0).then_some(size)
-    };
-    let largest: f64 = chart
-        .series
-        .iter()
-        .flat_map(|series| series.bubble_sizes.iter().copied())
-        .filter_map(shown)
-        .fold(0.0, f64::max);
-    let share: f64 = 0.3 * scale_of(chart);
-    let widest: f64 = (room.0.min(room.1) - MARGIN_PT).max(0.0) * share / (1.0 + share);
+    let radii = Radii::new(chart, room);
     for index in 0..series.values.len() {
-        let Some((x, y)) = position(index) else {
+        let (Some((x, y)), Some(radius)) = (position(index), radii.of(series, index)) else {
             continue;
         };
-        let part: f64 = match series.bubble_sizes.get(index).copied() {
-            Some(size) if size.is_finite() => match shown(size) {
-                Some(size) => size / largest,
-                None => continue,
-            },
-            _ => 1.0,
-        };
-        let radius: f64 = widest / 2.0 * if bubbles.by_width { part } else { part.sqrt() };
         let fill: String = match series_fill(series, at, index, &chart.theme_accent_colors) {
             fill if fill == "none" => color.to_string(),
-            fill => point_paint(series, index, &fill),
+            fill => point_paint(series, index, &fill, Some((2.0 * radius, 2.0 * radius))),
         };
         look::write_disc_shadow(out, series, (x, y), (radius, radius), 0.0);
         let _ = writeln!(

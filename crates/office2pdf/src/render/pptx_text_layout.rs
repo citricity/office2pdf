@@ -130,6 +130,203 @@ fn is_joined(text: &str) -> bool {
     })
 }
 
+/// The font Windows prints emoji in, how far one takes a line, how wide its
+/// picture is and how far that hangs, in em.
+const WINDOWS_EMOJI: &str = "Segoe UI Emoji";
+const EMOJI_ADVANCE_EM: f64 = 1.373;
+const EMOJI_WIDTH_EM: f64 = 1.1;
+const EMOJI_DROP_EM: f64 = 0.05;
+
+/// The emoji font this machine has, if any.
+fn emoji_family() -> Option<&'static str> {
+    [
+        WINDOWS_EMOJI,
+        "Apple Color Emoji",
+        "Noto Color Emoji",
+        "Twitter Color Emoji",
+    ]
+    .into_iter()
+    .find(|family| font_subst::is_primary_font_available(family))
+}
+
+/// Where the emoji that `text` starts with ends, if it starts with one: a
+/// character that is a picture unless the text says otherwise, or one with an
+/// emoji form that the text asks for, with what changes or joins it. A flag is
+/// not one: Windows prints its two letters.
+fn emoji_end(text: &str) -> Option<usize> {
+    const AS_TEXT: char = '\u{FE0E}';
+    const AS_PICTURE: char = '\u{FE0F}';
+    const JOINER: char = '\u{200D}';
+    let mut characters = text.char_indices().peekable();
+    let (_, first) = characters.next()?;
+    match characters.peek().map(|(_, next)| *next) {
+        Some(AS_TEXT) => return None,
+        Some(AS_PICTURE) if has_emoji_form(first) => {}
+        // A digit is one only in a keycap.
+        Some(AS_PICTURE)
+            if matches!(first, '0'..='9' | '#' | '*')
+                && text.chars().nth(2) == Some('\u{20E3}') => {}
+        _ if is_picture(first) => {}
+        _ => return None,
+    }
+    let mut end = first.len_utf8();
+    while let Some(&(offset, character)) = characters.peek() {
+        let extends = matches!(
+            character,
+            AS_PICTURE | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}'
+        );
+        if !extends && character != JOINER {
+            break;
+        }
+        characters.next();
+        end = offset + character.len_utf8();
+        if character == JOINER
+            && let Some((offset, joined)) =
+                characters.next_if(|(_, next)| is_picture(*next) || has_emoji_form(*next))
+        {
+            end = offset + joined.len_utf8();
+        }
+    }
+    Some(end)
+}
+
+/// Whether a character is printed as a picture where nothing says how.
+fn is_picture(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x25FD..=0x25FE
+            | 0x2614..=0x2615
+            | 0x2648..=0x2653
+            | 0x267F
+            | 0x2693
+            | 0x26A1
+            | 0x26AA..=0x26AB
+            | 0x26BD..=0x26BE
+            | 0x26C4..=0x26C5
+            | 0x26CE
+            | 0x26D4
+            | 0x26EA
+            | 0x26F2..=0x26F3
+            | 0x26F5
+            | 0x26FA
+            | 0x26FD
+            | 0x2705
+            | 0x270A..=0x270B
+            | 0x2728
+            | 0x274C
+            | 0x274E
+            | 0x2753..=0x2755
+            | 0x2757
+            | 0x2795..=0x2797
+            | 0x27B0
+            | 0x27BF
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x1F300..=0x1F64F
+            | 0x1F680..=0x1F6FF
+            | 0x1F7E0..=0x1F7EB
+            | 0x1F900..=0x1F9FF
+            | 0x1FA70..=0x1FAFF
+    )
+}
+
+/// Whether a character that is printed as text may be asked for as a picture
+/// (the characters Unicode calls emoji, but for digits, `#` and `*`).
+fn has_emoji_form(character: char) -> bool {
+    is_picture(character)
+        || matches!(
+            character as u32,
+            0xA9
+                | 0xAE
+                | 0x203C
+                | 0x2049
+                | 0x2122
+                | 0x2139
+                | 0x2194..=0x2199
+                | 0x21A9..=0x21AA
+                | 0x2328
+                | 0x23CF
+                | 0x23ED..=0x23EF
+                | 0x23F1..=0x23F2
+                | 0x23F8..=0x23FA
+                | 0x24C2
+                | 0x25AA..=0x25AB
+                | 0x25B6
+                | 0x25C0
+                | 0x25FB..=0x25FC
+                | 0x2600..=0x2604
+                | 0x260E
+                | 0x2611
+                | 0x2618
+                | 0x261D
+                | 0x2620
+                | 0x2622..=0x2623
+                | 0x2626
+                | 0x262A
+                | 0x262E..=0x262F
+                | 0x2638..=0x263A
+                | 0x2640
+                | 0x2642
+                | 0x265F..=0x2660
+                | 0x2663
+                | 0x2665..=0x2666
+                | 0x2668
+                | 0x267B
+                | 0x267E
+                | 0x2692
+                | 0x2694..=0x2697
+                | 0x2699
+                | 0x269B..=0x269C
+                | 0x26A0
+                | 0x26A7
+                | 0x26B0..=0x26B1
+                | 0x26C8
+                | 0x26CF
+                | 0x26D1
+                | 0x26D3
+                | 0x26E9
+                | 0x26F0..=0x26F1
+                | 0x26F4
+                | 0x26F7..=0x26F9
+                | 0x2702
+                | 0x2708..=0x2709
+                | 0x270C..=0x270D
+                | 0x270F
+                | 0x2712
+                | 0x2714
+                | 0x2716
+                | 0x271D
+                | 0x2721
+                | 0x2733..=0x2734
+                | 0x2744
+                | 0x2747
+                | 0x2763..=0x2764
+                | 0x27A1
+                | 0x2934..=0x2935
+                | 0x2B05..=0x2B07
+                | 0x3030
+                | 0x303D
+                | 0x3297
+                | 0x3299
+                | 0x1F004
+                | 0x1F0CF
+                | 0x1F170..=0x1F171
+                | 0x1F17E..=0x1F17F
+                | 0x1F18E
+                | 0x1F191..=0x1F19A
+                | 0x1F201..=0x1F202
+                | 0x1F21A
+                | 0x1F22F
+                | 0x1F232..=0x1F23A
+                | 0x1F250..=0x1F251
+        )
+}
+
 /// The paragraphs of a text box's blocks in source order, or `None` when a
 /// block is not text.
 fn paragraphs(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
@@ -243,6 +440,18 @@ impl<'a> Styles<'a> {
                 .unwrap_or(family),
             Script::EastAsian => family,
         });
+        // How heavy East Asian text is, the Latin font's name does not say.
+        let is_other_weight = script == Script::EastAsian
+            && family.is_some_and(|name| font_subst::weight_stated_by_family_name(name).is_some());
+        let family = if is_other_weight {
+            family.map(font_subst::typographic_family)
+        } else {
+            family
+        };
+        let emoji = (upright == UprightCharacters::None && emoji_end(text).is_some())
+            .then(emoji_family)
+            .flatten();
+        let family = emoji.or(family);
         // A font whose measures are known keeps them, whatever stands in for it.
         let asked = run.style.font_family.as_deref().filter(|asked| {
             (is_maths_family(asked) || windows_shares(asked).is_some())
@@ -272,12 +481,26 @@ impl<'a> Styles<'a> {
         let size = font_size(&run.style);
         let mut style = run.style.clone();
         style.font_family = family.map(str::to_string);
+        if emoji.is_some() {
+            // It has one face, which prints in its own colours.
+            (style.bold, style.italic, style.east_asian_font_family) = (None, None, None);
+        }
         style.east_asian_font_family = style
             .east_asian_font_family
             .map(|family| pptx_fonts::printed_east_asian_family(&family).to_string());
         let named = (run.style.east_asian_font_family.as_deref()).or(family);
         if let Some(korean) = named.and_then(|named| pptx_fonts::korean_family(named, text)) {
             style.east_asian_font_family = Some(korean.to_string());
+        }
+        if is_other_weight && style.east_asian_font_family.is_some() {
+            style.font_family.clone_from(&style.east_asian_font_family);
+        }
+        // Windows prints a family of heavy letters no heavier for being bold.
+        let named = style.font_family.as_deref().unwrap_or_default();
+        if font_subst::weight_stated_by_family_name(named)
+            .is_some_and(|weight| (600..900).contains(&weight.to_number()))
+        {
+            style.bold = None;
         }
         // Letter spacing is a whole number of the printer's dots.
         let spacing = (run.style.letter_spacing.unwrap_or(0.0) / DOT_PT).round() * DOT_PT;
@@ -314,6 +537,7 @@ impl<'a> Styles<'a> {
                 .filter(|named| windows_shares(named).is_some()),
         };
         let named = match named {
+            _ if emoji.is_some() => WINDOWS_EMOJI,
             Some(named) => named,
             None if family == "Noto Sans CJK KR" => "Malgun Gothic",
             None => &family,
@@ -324,8 +548,11 @@ impl<'a> Styles<'a> {
             UprightCharacters::EastAsian => script == Script::EastAsian,
             _ => false,
         };
-        let narrow_letters =
-            pptx_fonts::missing_ascii_advances(named, &style).filter(|_| !is_upright);
+        // A stand-in keeps the widths of the font it is there for.
+        let replaced = (run.style.font_family.as_deref())
+            .filter(|asked| pptx_fonts::is_stand_in(named, asked));
+        let narrow_letters = pptx_fonts::missing_ascii_advances(replaced.unwrap_or(named), &style)
+            .filter(|_| !is_upright);
         if script == Script::EastAsian && !is_upright {
             advance *= pptx_fonts::east_asian_advance(named, text);
         }
@@ -360,7 +587,7 @@ impl<'a> Styles<'a> {
         let (mut ascent, mut descent) = (ascent * size, descent * size);
         let cell = match upright {
             UprightCharacters::All => {
-                let cell = Cell::stacked(&family, size);
+                let cell = Cell::stacked(measured, size);
                 // The line is as wide as its rows are high.
                 size = cell.height / 1.2;
                 (ascent, descent) = (cell.above, cell.height - cell.above);
@@ -372,10 +599,23 @@ impl<'a> Styles<'a> {
             _ => None,
         };
         let cell = cell.unwrap_or_default();
+        let separator = if params.is_empty() { "" } else { ", " };
+        let draw = if emoji.is_some() {
+            // In the room of the Windows font, as large as that draws it.
+            format!(
+                "{{ let g = text({params}{separator}top-edge: \"baseline\", bottom-edge: \"baseline\", it); \
+                 let k = {}pt / calc.max(measure(g).width, 0.1pt) * 100%; \
+                 box(width: {}pt, height: 0pt, place(bottom + center, dy: {}pt, {hide}(std.scale(x: k, y: k, origin: bottom + center, g)))) }}",
+                number(size * EMOJI_WIDTH_EM),
+                number(size * EMOJI_ADVANCE_EM),
+                number(size * EMOJI_DROP_EM),
+            )
+        } else {
+            format!("{hide}(text({params}{separator}it))")
+        };
         let _ = writeln!(
             self.source,
-            "(i: it => {hide}(text({params}{}it)), o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),",
-            if params.is_empty() { "" } else { ", " },
+            "(i: it => {draw}, o: it => [{}#it{}], z: {z}, a: {}, d: {}, t: {}, k: {slant}, u: {is_upright}, r: {}, b: {}, x: {}, c: {}, e: {}, w: {advance}, v: {}, ru: {underline}, rs: {strike}),",
             wrappers.concat(),
             "]".repeat(wrappers.len()),
             number(ascent),
@@ -385,7 +625,13 @@ impl<'a> Styles<'a> {
             number(cell.baseline),
             number(cell.above),
             is_joined(text),
-            script == Script::EastAsian,
+            if emoji.is_some() {
+                "none"
+            } else if script == Script::EastAsian {
+                "true"
+            } else {
+                "false"
+            },
             narrow_letters.map_or("none".to_string(), |font| format!("\"{font}\"")),
             z = number(size),
         );
@@ -535,8 +781,9 @@ impl Cell {
     /// The row of a stacked character: its font's Windows line and a sixth of
     /// that above, as measured with Calibri, Arial and MS Gothic.
     fn stacked(family: &str, size: f64) -> Self {
-        let (ascent, descent) =
-            crate::render::pdf::font_windows_metrics_em(family).unwrap_or(UNKNOWN_SHARES);
+        let (ascent, descent) = windows_shares(family)
+            .or_else(|| crate::render::pdf::font_windows_metrics_em(family))
+            .unwrap_or(UNKNOWN_SHARES);
         let line = ascent + descent;
         let height = line * 7.0 / 6.0 * size;
         Self {
@@ -549,13 +796,18 @@ impl Cell {
 }
 
 fn needs_slant(style: &TextStyle, sample: &str) -> bool {
+    // Typst takes Arial Black for the heaviest Arial, and so its italic for that
+    // of Arial. On Windows it has none.
+    let is_arial_black = (style.font_family.as_deref())
+        .is_some_and(|family| family.trim().eq_ignore_ascii_case("Arial Black"));
     style.italic == Some(true)
-        && font_subst::needs_synthetic_oblique(
-            style.font_family.as_deref(),
-            style.east_asian_font_family.as_deref(),
-            sample,
-            font_subst::text_script(sample),
-        )
+        && (is_arial_black
+            || font_subst::needs_synthetic_oblique(
+                style.font_family.as_deref(),
+                style.east_asian_font_family.as_deref(),
+                sample,
+                font_subst::text_script(sample),
+            ))
 }
 
 fn font_size(style: &TextStyle) -> f64 {
@@ -581,6 +833,7 @@ const WINDOWS_SHARES: &[(&str, (f64, f64))] = &[
     ("MS Gothic", (0.8594, 0.1406)),
     ("MS PGothic", (0.8594, 0.1406)),
     ("Palatino Linotype", (1.0498, 0.2993)),
+    (WINDOWS_EMOJI, (1.079, 0.251)),
     ("SimSun", (0.8594, 0.1406)),
     ("Verdana", (1.0054, 0.21)),
     ("Yu Gothic", (0.9849, 0.3022)),
@@ -759,11 +1012,29 @@ impl Items<'_, '_> {
         let directions = std::mem::take(&mut self.directions);
         let mut directions = directions.iter().copied();
         let mut characters = run.text.char_indices().peekable();
+        let is_kerned = run
+            .style
+            .pair_kerning
+            .is_some_and(|kerning| kerning.applies_at(run.style.font_size));
         while let Some((offset, character)) = characters.next() {
             let backwards = directions.next().unwrap_or(self.right_to_left);
             if backwards != self.backwards {
                 self.word(run, word_start.take(), offset);
                 self.backwards = backwards;
+            }
+            if let Some(length) = emoji_end(&run.text[offset..]) {
+                self.word(run, word_start.take(), offset);
+                let end = offset + length;
+                while characters.next_if(|(at, _)| *at < end).is_some() {
+                    directions.next();
+                }
+                self.word(run, Some(offset), end);
+                continue;
+            }
+            // PowerPoint takes these for a part of their own: nothing is kerned
+            // with one that follows it.
+            if matches!(character, '-' | ';') && is_kerned {
+                self.word(run, word_start.take(), offset);
             }
             let kind = match character {
                 ' ' | '\u{3000}' => 1,
@@ -879,7 +1150,7 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
     if let (Some(character), None) = (characters.next(), characters.next())
         && is_symbol_family(family)
     {
-        let code = character as u32 & 0xFF;
+        let code = symbol_code(character);
         if let Some(glyph) = char::from_u32(0xF000 + code) {
             let glyph = glyph.to_string();
             if let Some(family) = pptx_fonts::symbol_family(family, &glyph) {
@@ -910,6 +1181,23 @@ fn printable_marker(text: &str, style: &TextStyle) -> (String, TextStyle) {
     )
 }
 
+/// The code of a symbol font's glyph that `character` stands for. PowerPoint
+/// takes the characters that Windows-1252 has between 0x80 and 0x9F for those
+/// bytes, and the low byte of any other.
+fn symbol_code(character: char) -> u32 {
+    // Zero where the code page has no character.
+    const FROM_0X80: [u16; 32] = [
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+        0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC,
+        0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+    ];
+    let code = character as u32;
+    FROM_0X80
+        .iter()
+        .position(|known| *known != 0 && u32::from(*known) == code)
+        .map_or(code & 0xFF, |index| 0x80 + index as u32)
+}
+
 fn is_symbol_family(family: &str) -> bool {
     [
         "Symbol",
@@ -922,12 +1210,23 @@ fn is_symbol_family(family: &str) -> bool {
     .any(|symbol| family.trim().eq_ignore_ascii_case(symbol))
 }
 
-/// The bullets PowerPoint's own list gallery takes from Wingdings.
+/// The numbers from one to ten in an open circle, then in a filled one.
+const CIRCLED: [&str; 20] = [
+    "\u{2460}", "\u{2461}", "\u{2462}", "\u{2463}", "\u{2464}", "\u{2465}", "\u{2466}", "\u{2467}",
+    "\u{2468}", "\u{2469}", "\u{2776}", "\u{2777}", "\u{2778}", "\u{2779}", "\u{277A}", "\u{277B}",
+    "\u{277C}", "\u{277D}", "\u{277E}", "\u{277F}",
+];
+
+/// The bullets PowerPoint's own list gallery takes from Wingdings, and the
+/// numbers its lists do.
 fn wingdings_look_alike(family: &str, code: u32) -> Option<&'static str> {
     if !family.trim().eq_ignore_ascii_case("Wingdings") {
         return None;
     }
     Some(match code {
+        // The numbers in a circle, open and filled.
+        0x81..=0x8A => return CIRCLED.get(code as usize - 0x81).copied(),
+        0x8C..=0x95 => return CIRCLED.get(code as usize - 0x8C + 10).copied(),
         0x6C => "\u{25CF}",
         0x6E => "\u{25A0}",
         0x6F => "\u{25A1}",
@@ -1091,7 +1390,18 @@ pub(super) fn paragraphs_source(
                 inline_box: None,
             };
             let style = writer.styles.index(&run, &marker.text, body.upright);
+            // A number before text from right to left runs that way itself only
+            // where the text is centred or justified.
+            let is_number = run
+                .text
+                .contains(|character: char| character.is_ascii_digit());
+            let is_aligned_to_a_side = !matches!(
+                paragraph.style.alignment,
+                Some(Alignment::Center | Alignment::Justify)
+            );
+            writer.backwards = right_to_left && !(is_number && is_aligned_to_a_side);
             writer.item(4, style, &run.text, Join::Free, false);
+            writer.backwards = right_to_left;
         }
         if !blank {
             let runs: Vec<&Run> = paragraph

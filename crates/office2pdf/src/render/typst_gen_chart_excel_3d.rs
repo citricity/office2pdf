@@ -388,11 +388,14 @@ impl<'a> Scene<'a> {
             color = blend(color, full);
         }
         let paint: String = match gradient.filter(|_| !level) {
-            Some(gradient) => chart_area_fill(&ChartAreaFill::Gradient(ChartAreaGradient {
-                start: shaded(gradient.start, normal),
-                end: shaded(gradient.end, normal),
-                ..gradient
-            })),
+            Some(gradient) => chart_area_fill(
+                &ChartAreaFill::Gradient(ChartAreaGradient {
+                    start: shaded(gradient.start, normal),
+                    end: shaded(gradient.end, normal),
+                    ..gradient
+                }),
+                None,
+            ),
             None => rgb(&color),
         };
         let points: Vec<(f64, f64)> = corners.iter().map(|corner| self.page(*corner)).collect();

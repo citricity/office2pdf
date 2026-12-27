@@ -295,3 +295,47 @@ fn clear_samples_take_the_colour_beside_them() {
         assert_eq!(*pixel, [10, 20, 30, alpha]);
     }
 }
+
+/// What lies behind a shape shows through its bevel, not the shape again.
+#[test]
+fn a_bevelled_shape_that_shows_through_is_painted_once() {
+    let painted = |alpha: u8| -> usize {
+        let paint = typst::visualize::Color::from_u8(0, 0, 200, alpha);
+        let mut inside = Frame::hard(Size::splat(Abs::pt(40.0)));
+        inside.push(
+            Point::zero(),
+            FrameItem::Shape(
+                typst::visualize::Geometry::Rect(Size::splat(Abs::pt(40.0)))
+                    .filled(Paint::Solid(paint)),
+                Span::detached(),
+            ),
+        );
+        let mut body = GroupItem::new(inside);
+        body.clip = Some(typst::visualize::Curve::rect(Size::splat(Abs::pt(40.0))));
+        let mut frame = Frame::hard(Size::splat(Abs::pt(40.0)));
+        frame.push(Point::zero(), FrameItem::Group(body));
+        let relief = crate::ir::Relief {
+            lighting: crate::ir::Lighting {
+                ambient: 1.0,
+                lights: Vec::new(),
+                viewer: [0.0, 0.0, 1.0],
+                material: crate::ir::Material::default(),
+            },
+            bevel: None,
+            depth: None,
+            contour: None,
+        };
+        let shape = ShapeEffects {
+            effects: Effects {
+                relief: Some(relief),
+                ..Effects::default()
+            },
+            rotation_deg: 0.0,
+            centre: (20.0, 20.0),
+            text_casts: false,
+        };
+        draw_around(&mut frame, &shape);
+        frame.items().count()
+    };
+    assert_eq!((painted(255), painted(180)), (2, 1));
+}

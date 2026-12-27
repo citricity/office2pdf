@@ -1281,6 +1281,26 @@ fn hf_runs(hf: &HeaderFooter) -> Vec<(String, TextStyle)> {
 /// Excel writes a theme colour as `&KTTSNNN`: a theme slot and a percentage
 /// of tint, resolved as a cell's `theme`/`tint` pair is. The sign and digits
 /// used to print as text.
+/// Excel sets these letter by letter at their fonts' own widths, as its PDFs
+/// show, so the pairs of a stand-in must not draw them together.
+#[test]
+fn no_header_text_is_kerned() {
+    let data = build_xlsx_with_header(r#"&L&"Aptos,Regular"&14AV To&"Trebuchet MS,Bold" Ty"#);
+    let (document, _) = XlsxParser
+        .parse(&data, &ConvertOptions::default())
+        .expect("the workbook should parse");
+    let source = crate::render::typst_gen::generate_typst(&document)
+        .expect("the sheet should generate")
+        .source;
+    for text in ["AV To", " Ty"] {
+        let line = source.lines().find(|line| line.contains(text));
+        let line = line.expect("the header is written");
+        let (before, _) = line.split_once(text).expect("found above");
+        let own = before.rsplit("#text(").next().unwrap_or_default();
+        assert!(own.contains("kerning: false"), "{own}");
+    }
+}
+
 #[test]
 fn a_header_theme_color_code_colors_the_runs_after_it() {
     let mut book = umya_spreadsheet::new_file();

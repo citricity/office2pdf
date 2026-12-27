@@ -104,20 +104,34 @@ impl PictureTones {
     }
 }
 
-/// Colour a bitmap by its brightness, as a PNG. PowerPoint weighs the stored
-/// channels as Rec. 709 does and mixes the two colours in sRGB.
-pub(super) fn recolor(data: &[u8], [dark, light]: [Color; 2]) -> Option<Vec<u8>> {
+/// What a duotone makes of one colour: PowerPoint weighs the stored channels as
+/// Rec. 709 does and mixes the two colours in sRGB.
+fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
+    let share: f64 = brightness([color.r, color.g, color.b, 0].map(f64::from)) / 255.0;
+    let mix = |dark: u8, light: u8| {
+        (f64::from(dark) + (f64::from(light) - f64::from(dark)) * share).round() as u8
+    };
+    Color::new(
+        mix(dark.r, light.r),
+        mix(dark.g, light.g),
+        mix(dark.b, light.b),
+    )
+}
+
+/// Colour a bitmap by its brightness, as a PNG.
+pub(super) fn recolor(data: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
     let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
     for pixel in picture.pixels_mut() {
-        let share: f64 = brightness(pixel.0.map(f64::from)) / 255.0;
-        let mix = |dark: u8, light: u8| {
-            (f64::from(dark) + (f64::from(light) - f64::from(dark)) * share).round() as u8
-        };
-        pixel.0[0] = mix(dark.r, light.r);
-        pixel.0[1] = mix(dark.g, light.g);
-        pixel.0[2] = mix(dark.b, light.b);
+        let [r, g, b, _] = pixel.0;
+        let color: Color = duotone(Color::new(r, g, b), colors);
+        pixel.0[..3].copy_from_slice(&[color.r, color.g, color.b]);
     }
     png(picture)
+}
+
+/// Colour a converted metafile likewise.
+pub(super) fn recolor_metafile(svg: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
+    crate::parser::metafile::map_colors(svg, |color| duotone(color, colors))
 }
 
 #[cfg(test)]

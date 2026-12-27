@@ -7,8 +7,8 @@ Each is a free font re-proportioned to an Office font's advance widths, so text
 wraps and is cut where Office does it. Every letter shape is the free font's
 own: it is taken at the setting of the font's width axis that suits the wanted
 advance, or widened itself where the font has no such axis. Of the Office font
-only numbers are used: advances, x-height, cap height and line metrics, from
-stand_in_targets.json and, for Aptos Narrow, sheet_stand_in_advances.rs. Needs
+only numbers are used: advances, x-height, cap height, line metrics and how far
+PowerPoint was seen to kern pairs of letters, from stand_in_targets.json and, for Aptos Narrow, sheet_stand_in_advances.rs. Needs
 HarfBuzz's hb-subset and hb-shape. See crates/office2pdf/fonts/README.md.
 """
 
@@ -652,11 +652,26 @@ def read_kerning(path, characters):
     return kerning
 
 
+def measured_kerning(targets, name):
+    """The kerning of the target, as measured on PowerPoint's own output.
+
+    By first letter, then by distance in thousandths of an em.
+    """
+    target = targets[name]
+    target = targets.get(target.get("kerning_of"), target)
+    return {
+        (ord(first), ord(second)): int(step)
+        for first, steps in target.get("kerning", {}).items()
+        for step, seconds in steps.items()
+        for second in seconds
+    }
+
+
 def encode_kerning(kerning, numbers, scale):
     pairs = sorted(
         (numbers[first], numbers[second], round(value * scale))
         for (first, second), value in kerning.items()
-        if round(value * scale)
+        if round(value * scale) and first in numbers and second in numbers
     )
     # The table states its length in 16 bits.
     assert len(pairs) < 10920
@@ -895,6 +910,7 @@ def main(sources, output):
             if family.source.kerned or family.kerning:
                 file = family.kerning.format(style.name) or family.source.file
                 kerning = read_kerning(Path(sources) / file, numbers)
+            kerning.update(measured_kerning(targets, style.target))
             font = assemble(
                 *(faces[0].tables, drawn, numbers, heights),
                 *(target, family, style, kerning),

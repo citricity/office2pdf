@@ -17,7 +17,7 @@ mod analysis;
 #[path = "typst_gen_chart_excel_bubble.rs"]
 mod bubble;
 #[path = "typst_gen_chart_excel_ex.rs"]
-mod ex;
+pub(super) mod ex;
 #[path = "typst_gen_chart_excel_labels.rs"]
 mod labels;
 #[path = "typst_gen_chart_excel_levels.rs"]
@@ -62,6 +62,10 @@ const SLIDE_LEFT_TITLE_LEAD_PT: f64 = 12.55;
 const RIGHT_TITLE_TRAIL_PT: f64 = 9.9;
 /// A bottom axis title's descent ends this far above its band's edge.
 const BOTTOM_TITLE_TRAIL_PT: f64 = 12.5;
+/// The label of a horizontal axis' display unit, read upwards, stands this far
+/// short of the plot's right edge and starts this far above its band's foot.
+const UNIT_LABEL_TRAIL_PT: f64 = 5.1;
+const UNIT_LABEL_FOOT_PT: f64 = 6.1;
 /// Longest line of a chart or axis title, as a share of the chart's extent.
 const TITLE_WRAP_SHARE: f64 = 0.8;
 /// What a chart title's or a data label's box takes beside its text.
@@ -127,6 +131,8 @@ const LINE_PT: f64 = 2.25;
 /// Between a data label and its bar's end or its marker: beside it, and above
 /// or below it.
 const LABEL_SIDE_GAP_PT: f64 = 5.9;
+/// From the name of a radar's unit to its outermost ring.
+const RADAR_UNIT_GAP_PT: f64 = 24.0;
 const LABEL_STACK_GAP_PT: f64 = 4.5;
 /// The disc a marker's shadow is drawn as, beside its half size.
 const MARKER_SHADE_SHARE: f64 = 0.85;
@@ -558,6 +564,7 @@ fn x_axis_chart(chart: &Chart) -> Chart {
     posed.value_axis_min = chart.axis_details.x_axis_min;
     posed.value_axis_max = chart.axis_details.x_axis_max;
     posed.value_axis_major_unit = chart.axis_details.x_axis_major_unit;
+    posed.axis_details.value_unit = chart.axis_details.x_axis_unit.clone();
     posed.value_axis_number_format = chart.category_axis_number_format.clone();
     posed.value_axis_text_style = chart.category_axis_text_style;
     posed.value_axis_text_font_family = chart.category_axis_text_font_family.clone();
@@ -692,10 +699,11 @@ fn value_axis_place(chart: &Chart) -> f64 {
 
 fn tick_labels(chart: &Chart, role: ChartValueAxisRole, scale: ValueScale) -> Vec<String> {
     let format: Option<&str> = value_axis_number_format(chart, role);
+    let unit: f64 = display_unit(chart, role, true);
     scale
         .ticks()
         .iter()
-        .map(|tick| value_axis_tick_label(chart, *tick, format))
+        .map(|tick| value_axis_tick_label(chart, *tick / unit, format))
         .collect()
 }
 
@@ -746,6 +754,9 @@ struct AxisTitle<'a> {
     turn: ChartTitleTurn,
     face: Face<'a>,
     lines: Vec<String>,
+    /// Whether it stands at the far end of its axis, as the name of a display
+    /// unit does, rather than at its middle.
+    at_end: bool,
 }
 
 impl<'a> AxisTitle<'a> {
@@ -767,7 +778,65 @@ impl<'a> AxisTitle<'a> {
             turn,
             face,
             lines: title_lines(text, &[], &face, extent * TITLE_WRAP_SHARE),
+            at_end: false,
         })
+    }
+
+    /// The label of the display unit of a value axis.
+    fn of_unit(
+        chart: &'a Chart,
+        role: ChartValueAxisRole,
+        unit: Option<&'a crate::ir::ChartDisplayUnit>,
+        extent: f64,
+    ) -> Option<Self> {
+        // An axis that does not count in its unit does not name it either.
+        let unit: &crate::ir::ChartDisplayUnit =
+            unit.filter(|_| display_unit(chart, role, true) != 1.0)?;
+        let label = AxisTitle::new(
+            chart,
+            unit.label.as_deref(),
+            &unit.label_typeface,
+            unit.label_style,
+            unit.label_turn,
+            extent,
+        )?;
+        Some(AxisTitle {
+            at_end: true,
+            ..label
+        })
+    }
+
+    /// The name of a radar's unit, which lies to the left of the top of its
+    /// rings.
+    fn write_beside_rings(&self, out: &mut String, chart: &Chart, (left, top): (f64, f64)) {
+        let attrs: String = with_part_face(
+            title_attrs(&axis_title_text_args(chart, self.style)),
+            chart,
+            self.typeface,
+        );
+        for (index, line) in self.lines.iter().enumerate() {
+            write_text(
+                out,
+                (
+                    left - RADAR_UNIT_GAP_PT,
+                    top + (index as f64 + 1.0) * self.face.line,
+                ),
+                Anchor::Right,
+                self.face.width(line),
+                self.face.size,
+                &attrs,
+                &title_markup(chart, line, self.style, self.face.size),
+            );
+        }
+    }
+
+    /// Whether it reads up a horizontal axis' foot.
+    fn stands_upright(&self) -> bool {
+        self.at_end
+            && !matches!(
+                self.turn,
+                ChartTitleTurn::Automatic | ChartTitleTurn::Flat | ChartTitleTurn::Turned(0.0)
+            )
     }
 
     /// The band beside a vertical axis.
@@ -787,6 +856,9 @@ impl<'a> AxisTitle<'a> {
             return stacked_bottom_title_layout(chart, self.text, Some(frame)).bottom_band_pt()
                 + TITLE_BAND_PT;
         }
+        if self.stands_upright() {
+            return self.face.widest(&self.lines) + TITLE_BAND_PT;
+        }
         self.lines.len() as f64 * self.face.line + TITLE_BAND_PT
     }
 
@@ -803,7 +875,11 @@ impl<'a> AxisTitle<'a> {
     ) {
         let args: String = axis_title_text_args(chart, self.style);
         let attrs: String = with_part_face(title_attrs(&args), chart, self.typeface);
-        let middle: f64 = plot.y + plot.h / 2.0;
+        let middle: f64 = if self.at_end {
+            plot.y + (TITLE_PADDING_PT + self.face.widest(&self.lines)) / 2.0
+        } else {
+            plot.y + plot.h / 2.0
+        };
         let deg: f64 = match self.turn {
             ChartTitleTurn::Flat | ChartTitleTurn::Stacked => {
                 let layout: SideTitleLayout =
@@ -881,16 +957,38 @@ impl<'a> AxisTitle<'a> {
             chart,
             self.typeface,
         );
+        if self.stands_upright() {
+            for (index, line) in self.lines.iter().rev().enumerate() {
+                write_turned_text(
+                    out,
+                    (
+                        plot.x + plot.w - UNIT_LABEL_TRAIL_PT - index as f64 * self.face.line,
+                        edge - UNIT_LABEL_FOOT_PT,
+                    ),
+                    -90.0,
+                    Anchor::Left,
+                    (self.face.width(line), self.face.size),
+                    &attrs,
+                    &title_markup(chart, line, self.style, self.face.size),
+                );
+            }
+            return;
+        }
+        let (x, anchor): (f64, Anchor) = if self.at_end {
+            (plot.right(), Anchor::Right)
+        } else {
+            (plot.x + plot.w / 2.0, Anchor::Center)
+        };
         for (index, line) in self.lines.iter().rev().enumerate() {
             write_text(
                 out,
                 (
-                    plot.x + plot.w / 2.0,
+                    x,
                     edge - BOTTOM_TITLE_TRAIL_PT
                         - self.face.descent
                         - index as f64 * self.face.line,
                 ),
-                Anchor::Center,
+                anchor,
                 self.face.width(line),
                 self.face.size,
                 &attrs,
@@ -1071,7 +1169,7 @@ impl<'a> Legend<'a> {
                     }
                 } else if matches!(chart.plot_type_of(series), ChartType::Area) {
                     LegendKey::Square {
-                        fill: fill_paint(series, &item.color),
+                        fill: fill_paint(series, &item.color, None),
                         stroke: bar_outline_stroke(series),
                     }
                 } else {
@@ -1081,11 +1179,15 @@ impl<'a> Legend<'a> {
                         fill: if hidden {
                             "none".to_string()
                         } else if item.by_point {
-                            look::fill(series, &item.color)
+                            point_paint(series, item.point, &item.color, None)
                         } else {
-                            fill_paint(series, &item.color)
+                            fill_paint(series, &item.color, None)
                         },
-                        stroke: bar_outline_stroke(series),
+                        stroke: if item.by_point {
+                            pie::outline_stroke(series, item.point)
+                        } else {
+                            bar_outline_stroke(series)
+                        },
                     }
                 };
                 LegendEntry {
@@ -2011,6 +2113,35 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         (&value_title, &category_title)
     };
+    let value_unit: Option<AxisTitle> = AxisTitle::of_unit(
+        chart,
+        ChartValueAxisRole::Primary,
+        details.value_unit.as_ref().filter(|_| value_labels),
+        if horizontal { frame_w } else { frame_h },
+    );
+    let (side_unit, bottom_unit) = if horizontal {
+        (None, value_unit)
+    } else {
+        let of_x: Option<AxisTitle> =
+            x_chart
+                .as_ref()
+                .filter(|_| category_labels)
+                .and_then(|posed| {
+                    AxisTitle::of_unit(
+                        posed,
+                        ChartValueAxisRole::Primary,
+                        posed.axis_details.value_unit.as_ref(),
+                        frame_w,
+                    )
+                });
+        (value_unit, of_x)
+    };
+    let secondary_unit: Option<AxisTitle> = AxisTitle::of_unit(
+        chart,
+        ChartValueAxisRole::Secondary,
+        (details.secondary_value_unit.as_ref()).filter(|_| secondary_drawn.is_some()),
+        frame_h,
+    );
 
     // The bands round the plot, tick labels aside.
     let legend: Option<Legend> = Legend::new(chart, axis_legend_items(chart), frame);
@@ -2072,18 +2203,24 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         (side_title, &secondary_title)
     };
-    let band_l: f64 = legend_l
-        + left_title
+    let (left_unit, right_unit) = if on_right {
+        (&secondary_unit, &side_unit)
+    } else {
+        (&side_unit, &secondary_unit)
+    };
+    let side_band = |title: &Option<AxisTitle>| -> f64 {
+        title
             .as_ref()
-            .map_or(0.0, |title| title.side_band(chart, frame));
-    let band_r: f64 = legend_r
-        + right_title
+            .map_or(0.0, |title| title.side_band(chart, frame))
+    };
+    let foot_band = |title: &Option<AxisTitle>| -> f64 {
+        title
             .as_ref()
-            .map_or(0.0, |title| title.side_band(chart, frame));
-    let band_b: f64 = legend_b
-        + bottom_title
-            .as_ref()
-            .map_or(0.0, |title| title.bottom_band(chart, frame));
+            .map_or(0.0, |title| title.bottom_band(chart, frame))
+    };
+    let band_l: f64 = legend_l + side_band(left_title) + side_band(left_unit);
+    let band_r: f64 = legend_r + side_band(right_title) + side_band(right_unit);
+    let band_b: f64 = legend_b + foot_band(bottom_title) + foot_band(&bottom_unit);
     let (left_face, bottom_face): (&Face, &Face) = if horizontal {
         (&category_face, &value_face)
     } else {
@@ -2266,7 +2403,11 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                 .filter(|_| bottom_labels)
                 .map_or(0.0, |label| bottom_face.width(label));
             if secondary_drawn.is_none() && view.is_none() {
-                right_pad = PLOT_INSET_PT + last / 2.0;
+                // The name of a display unit takes the room it would lying down.
+                let unit: f64 = bottom_unit
+                    .as_ref()
+                    .map_or(0.0, |unit| unit.face.widest(&unit.lines));
+                right_pad = PLOT_INSET_PT + last.max(unit) / 2.0;
             }
             // Labels standing at an axis inside the plot leave the edge clear.
             seat = side_seat(scale);
@@ -2577,6 +2718,19 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     if let Some(title) = bottom_title {
         title.write_bottom(out, chart, frame, plot, frame_h - legend_b);
     }
+    // The name of a display unit stands between the title and the numbers.
+    if let Some(unit) = left_unit {
+        let edge: f64 = legend_l + side_band(left_title);
+        unit.write_side(out, chart, frame, plot, edge, false);
+    }
+    if let Some(unit) = right_unit {
+        let edge: f64 = frame_w - legend_r - side_band(right_title);
+        unit.write_side(out, chart, frame, plot, edge, true);
+    }
+    if let Some(unit) = &bottom_unit {
+        let edge: f64 = frame_h - legend_b - foot_band(bottom_title);
+        unit.write_bottom(out, chart, frame, plot, edge);
+    }
     title.write(out, chart, frame);
     if let Some(legend) = &legend {
         legend.write(out, chart, frame, title_band);
@@ -2598,7 +2752,7 @@ fn write_chart_area(out: &mut String, chart: &Chart, (frame_w, frame_h): (f64, f
         "#box(width: {}pt, height: {}pt, fill: {}, stroke: {}{radius})[",
         format_f64(frame_w),
         format_f64(frame_h),
-        chart_area_fill(&chart.chart_area_fill),
+        chart_area_fill(&chart.chart_area_fill, Some((frame_w, frame_h))),
         chart_area_stroke(&chart.chart_area_outline, chart.host),
     );
     if details.unkerned {
@@ -2720,7 +2874,7 @@ impl<'a> ChartTitle<'a> {
 
 /// The plot rectangle's own fill and outline, when the file states them.
 fn write_plot_area(out: &mut String, chart: &Chart, plot: Plot) {
-    let fill: String = chart_area_fill(&chart.axis_details.plot_area_fill);
+    let fill: String = chart_area_fill(&chart.axis_details.plot_area_fill, Some((plot.w, plot.h)));
     let stroke: String = match chart.axis_details.plot_area_outline {
         ChartAreaOutline::Default => "none".to_string(),
         ref outline => chart_area_stroke(outline, chart.host),
@@ -2826,8 +2980,13 @@ impl Canvas<'_> {
         self.write_gridlines(out);
         self.write_areas(out);
         self.write_bars(out);
+        self.write_stack_lines(out);
         self.write_axes(out);
-        self.write_high_low_lines(out);
+        for group in &self.chart.axis_details.joins {
+            self.write_drop_lines(out, group);
+            self.write_high_low_lines(out, group);
+            self.write_up_down_bars(out, group);
+        }
         self.write_error_bars(out);
         self.write_lines(out);
         self.write_trendlines(out);
@@ -3100,7 +3259,7 @@ impl Canvas<'_> {
                     clip,
                     &format!(
                         "#place(top + left, polygon(fill: {}, stroke: {}, {coords}))",
-                        fill_paint(series, &color),
+                        fill_paint(series, &color, None),
                         bar_outline_stroke(series),
                     ),
                 );
@@ -3147,7 +3306,7 @@ impl Canvas<'_> {
                         &if inverted {
                             "white".to_string()
                         } else {
-                            point_paint(series, index, &color)
+                            point_paint(series, index, &color, Some((rect.w, rect.h)))
                         },
                         &if inverted {
                             INVERTED_OUTLINE.to_string()
@@ -3374,26 +3533,15 @@ impl Canvas<'_> {
         }
     }
 
-    /// The lines joining each category's highest and lowest line points.
-    fn write_high_low_lines(&self, out: &mut String) {
-        let Some(stroke) = self
-            .chart
-            .axis_details
-            .high_low_lines
-            .and_then(chart_chrome_stroke)
-        else {
+    /// The lines joining each category's highest and lowest points of a group.
+    fn write_high_low_lines(&self, out: &mut String, group: &crate::ir::ChartJoins) {
+        let Some(stroke) = group.high_low_lines.and_then(chart_chrome_stroke) else {
             return;
         };
+        let lines: Vec<usize> = self.joined(group, &[ChartType::Line]);
         for index in 0..self.chart.categories.len() {
-            let points: Vec<(f64, f64)> = (0..self.chart.series.len())
-                .filter(|s| {
-                    matches!(
-                        self.chart.plot_type_of(&self.chart.series[*s]),
-                        ChartType::Line
-                    )
-                })
-                .filter_map(|s| self.point(s, index))
-                .collect();
+            let points: Vec<(f64, f64)> =
+                lines.iter().filter_map(|s| self.point(*s, index)).collect();
             let lowest: f64 = points.iter().map(|point| point.1).fold(f64::MIN, f64::max);
             let highest: f64 = points.iter().map(|point| point.1).fold(f64::MAX, f64::min);
             if let Some((x, _)) = points.first().filter(|_| highest < lowest) {
@@ -3403,6 +3551,125 @@ impl Canvas<'_> {
                     (*x, lowest.min(self.plot.bottom())),
                     &stroke,
                 );
+            }
+        }
+    }
+
+    /// The lines from each category's highest point of a group to the category
+    /// axis, which crosses the value axis the group is drawn on.
+    fn write_drop_lines(&self, out: &mut String, group: &crate::ir::ChartJoins) {
+        let Some(stroke) = group.drop_lines.and_then(chart_chrome_stroke) else {
+            return;
+        };
+        let members: Vec<usize> = self.joined(group, &[ChartType::Line, ChartType::Area]);
+        let Some(first) = members.first() else {
+            return;
+        };
+        let scale: ValueScale = self.scale_of(&self.chart.series[*first]);
+        let foot: f64 = self.plot.bottom() - scale.zero_fraction() * self.plot.h;
+        for index in 0..self.chart.categories.len() {
+            let highest: Option<(f64, f64)> = members
+                .iter()
+                .filter_map(|s| self.point(*s, index))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((x, y)) = highest {
+                write_rule(out, (x, y.max(self.plot.y)), (x, foot), &stroke);
+            }
+        }
+    }
+
+    /// The series of a group that are drawn as one of `families`.
+    fn joined(&self, group: &crate::ir::ChartJoins, families: &[ChartType]) -> Vec<usize> {
+        group
+            .series
+            .clone()
+            .filter(|s| {
+                (self.chart.series.get(*s))
+                    .is_some_and(|series| families.contains(self.chart.plot_type_of(series)))
+            })
+            .collect()
+    }
+
+    /// A bar from the point of a group's first line to its last one's in each
+    /// category.
+    fn write_up_down_bars(&self, out: &mut String, group: &crate::ir::ChartJoins) {
+        let Some(bars) = group.up_down_bars else {
+            return;
+        };
+        let lines: Vec<usize> = self.joined(group, &[ChartType::Line]);
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return;
+        };
+        // PowerPoint draws none for a line that stands alone.
+        if first == last {
+            return;
+        }
+        let width: f64 = self.band() / (1.0 + bars.gap_width_percent / 100.0);
+        for index in 0..self.chart.categories.len() {
+            let (Some((x, from)), Some((_, to))) =
+                (self.point(*first, index), self.point(*last, index))
+            else {
+                continue;
+            };
+            let look = if to <= from { bars.up } else { bars.down };
+            let held = |y: f64| y.clamp(self.plot.y, self.plot.bottom());
+            let (top, foot): (f64, f64) = (held(from.min(to)), held(from.max(to)));
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: {}))",
+                format_f64(x - width / 2.0),
+                format_f64(top),
+                format_f64(width),
+                format_f64(foot - top),
+                chart_area_fill(&look.fill, Some((width, foot - top))),
+                match look.outline {
+                    ChartLine::Automatic => "0.75pt + rgb(0, 0, 0)".to_string(),
+                    line => chart_chrome_stroke(line).unwrap_or_else(|| "none".to_string()),
+                },
+            );
+        }
+    }
+
+    /// The lines joining the ends of each stacked series from bar to bar.
+    fn write_stack_lines(&self, out: &mut String) {
+        let Some(stroke) = (self.chart.axis_details.stack_lines).and_then(chart_chrome_stroke)
+        else {
+            return;
+        };
+        if self.chart.grouping == ChartGrouping::Clustered {
+            return;
+        }
+        let role = ChartValueAxisRole::Primary;
+        for index in 1..self.chart.categories.len() {
+            let before: Vec<(usize, Plot)> = self.bar_rects(role, index - 1);
+            for (s, rect) in self.bar_rects(role, index) {
+                let Some((_, prior)) = before.iter().find(|(at, _)| *at == s) else {
+                    continue;
+                };
+                let (Some(from), Some(to)) = (self.bar_ends(s, index - 1), self.bar_ends(s, index))
+                else {
+                    continue;
+                };
+                // From the side of one bar that faces the other.
+                if self.horizontal {
+                    let up: bool = rect.y < prior.y;
+                    let edge = |bar: &Plot, top: bool| if top { bar.y } else { bar.bottom() };
+                    write_rule(
+                        out,
+                        (from.tip, edge(prior, up)),
+                        (to.tip, edge(&rect, !up)),
+                        &stroke,
+                    );
+                } else {
+                    let on: bool = rect.x > prior.x;
+                    let edge = |bar: &Plot, right: bool| if right { bar.right() } else { bar.x };
+                    write_rule(
+                        out,
+                        (edge(prior, on), from.tip),
+                        (edge(&rect, !on), to.tip),
+                        &stroke,
+                    );
+                }
             }
         }
     }
@@ -3482,6 +3749,7 @@ impl Canvas<'_> {
                 }
             }
         }
+        let radii = is_bubble_chart(chart).then(|| bubble::Radii::new(chart, self.room));
         for (s, series) in chart.series.iter().enumerate() {
             let family: &ChartType = chart.plot_type_of(series);
             if series.data_labels.is_empty() || matches!(family, ChartType::Bar | ChartType::Column)
@@ -3490,7 +3758,7 @@ impl Canvas<'_> {
             }
             for index in 0..series.values.len() {
                 if let Some(point) = self.point(s, index).filter(|point| self.inside(*point)) {
-                    self.write_point_label(out, s, index, point);
+                    self.write_point_label(out, (s, index), point, radii.as_ref());
                 }
             }
         }
@@ -3587,7 +3855,13 @@ impl Canvas<'_> {
         label.write(out, centre, aim);
     }
 
-    fn write_point_label(&self, out: &mut String, s: usize, index: usize, (x, y): (f64, f64)) {
+    fn write_point_label(
+        &self,
+        out: &mut String,
+        (s, index): (usize, usize),
+        (x, y): (f64, f64),
+        bubbles: Option<&bubble::Radii>,
+    ) {
         let series: &crate::ir::ChartSeries = &self.chart.series[s];
         let Some(text) = data_label_text_sharing(self.chart, series, index, 0.0, None) else {
             return;
@@ -3595,7 +3869,9 @@ impl Canvas<'_> {
         let label = labels::PointLabel::new(self.chart, series, index, &text, self.frame);
         let labels: &crate::ir::DataLabels = &series.data_labels;
         let marked: bool = series.marker_symbol != Some(MarkerSymbol::Off);
-        let marker: f64 = if marked {
+        let marker: f64 = if let Some(radii) = bubbles {
+            radii.of(series, index).unwrap_or(0.0)
+        } else if marked {
             series_marker_size_pt(series) / 2.0
         } else {
             UNMARKED_POINT_PT
@@ -3649,7 +3925,7 @@ fn marker_markup(
         "none".to_string()
     } else {
         match style.fill {
-            None => look::fill(series, color),
+            None => look::fill(series, color, None),
             _ => marker_paint(style.fill, style.fill_alpha, color),
         }
     };
@@ -3718,24 +3994,47 @@ fn marker_markup(
     }
 }
 
-/// A filled series' paint, gradients and patterns included.
-fn fill_paint(series: &crate::ir::ChartSeries, color: &str) -> String {
-    match series.area_paint {
-        Some(crate::ir::ChartAreaPaint::Gradient(gradient)) => {
-            chart_area_fill(&ChartAreaFill::Gradient(gradient))
+/// The most marks of one series that get a gradient fitted to their size. Each
+/// such paint is its own, and thousands of them cost gigabytes, while marks so
+/// many are too small to show the difference.
+const SIZED_PAINTS: usize = 500;
+
+/// A filled series' paint, gradients and patterns included, on a mark `size`
+/// wide and high, where that is known.
+fn fill_paint(series: &crate::ir::ChartSeries, color: &str, size: Option<(f64, f64)>) -> String {
+    let size: Option<(f64, f64)> = size.filter(|_| series.values.len() <= SIZED_PAINTS);
+    match &series.area_paint {
+        Some(paint) => own_paint(paint, color, size),
+        None => look::fill(series, color, size),
+    }
+}
+
+/// What `paint` makes of a mark whose plain colour is `color`.
+fn own_paint(paint: &crate::ir::ChartAreaPaint, color: &str, size: Option<(f64, f64)>) -> String {
+    match paint {
+        crate::ir::ChartAreaPaint::Gradient(gradient) => {
+            chart_area_fill(&ChartAreaFill::Gradient(*gradient), size)
         }
-        None => look::fill(series, color),
-        _ => area_fill_paint(series, color),
+        _ => area_paint(Some(paint), color),
     }
 }
 
 /// The paint of one point, `color` being the plain colour it resolves to: a
 /// point's own fill replaces the series' gradient or pattern.
-fn point_paint(series: &crate::ir::ChartSeries, index: usize, color: &str) -> String {
-    if color == "none" || series.point_fills.get(index).copied().flatten().is_some() {
+fn point_paint(
+    series: &crate::ir::ChartSeries,
+    index: usize,
+    color: &str,
+    size: Option<(f64, f64)>,
+) -> String {
+    let size: Option<(f64, f64)> = size.filter(|_| series.values.len() <= SIZED_PAINTS);
+    let own = series.point_paints.iter().find(|(at, _)| *at == index);
+    if let Some((_, paint)) = own {
+        own_paint(paint, color, size)
+    } else if color == "none" || series.point_fills.get(index).copied().flatten().is_some() {
         color.to_string()
     } else {
-        fill_paint(series, color)
+        fill_paint(series, color, size)
     }
 }
 
@@ -3774,7 +4073,11 @@ fn dashed_stroke(
 
 /// The stroke of a series' line, dashes included.
 fn line_stroke(series: &crate::ir::ChartSeries, color: &str) -> String {
-    let color: &str = &look::line(series, color);
+    let seen_through: Option<String> = series
+        .outline
+        .filter(|outline| outline.alpha.is_some() && rgb(&outline.color) == color)
+        .map(|outline| chart_text_paint(&outline.color, outline.alpha));
+    let color: &str = &seen_through.unwrap_or_else(|| look::line(series, color));
     let stroke: String = series_stroke(series, color);
     let width: f64 = series_line_pt(series);
     let cap: Option<crate::ir::LineCap> = series.line_geometry.cap;

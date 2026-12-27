@@ -12,7 +12,7 @@ use crate::parser::xml_util;
 mod chart_cache;
 #[path = "xlsx_chartex.rs"]
 mod chartex;
-pub(in crate::parser) use chartex::{read_extended_chart, style_label_pt};
+pub(in crate::parser) use chartex::{read_extended_chart, style_label_pt, style_line_pt};
 
 /// A chart from a worksheet drawing, in raw drawing coordinates.
 #[derive(Clone)]

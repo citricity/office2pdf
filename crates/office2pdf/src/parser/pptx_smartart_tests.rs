@@ -278,6 +278,7 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
         &default_color_map(),
         &Default::default(),
         (10.0, 20.0),
+        None,
         Default::default(),
     );
     let text_box = elements
@@ -651,6 +652,7 @@ fn all_text_of_a_diagram_has_lines_as_high_as_its_fonts() {
             &default_color_map(),
             &Default::default(),
             (0.0, 0.0),
+            None,
             Default::default(),
         );
         nested += usize::from(

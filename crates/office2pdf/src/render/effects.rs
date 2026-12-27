@@ -296,7 +296,17 @@ fn draw_around(frame: &mut Frame, shape: &ShapeEffects) {
             }
         }
         None => {
-            if let Some(body) = &body {
+            // One that shows what lies behind it would show itself there under
+            // its relief, which holds all of it.
+            let shows_through: bool = raised.as_ref().is_some_and(|(layer, _)| {
+                layer
+                    .pixels()
+                    .iter()
+                    .all(|pixel| pixel.alpha() < NEARLY_OPAQUE)
+            });
+            if let Some(body) = body.as_ref().filter(|body| {
+                !shows_through || holds_text(&body.frame) || holds_picture(&body.frame)
+            }) {
                 add(FrameItem::Group(body.clone()));
             }
         }
@@ -347,6 +357,9 @@ fn turn(degrees: f64, (x, y): (f64, f64)) -> Transform {
         .pre_concat(Transform::rotate(angle))
         .pre_concat(Transform::translate(Abs::pt(-x), Abs::pt(-y)))
 }
+
+/// The alpha of a layer too strong to see through.
+const NEARLY_OPAQUE: u8 = 250;
 
 /// A bitmap and where it lies.
 type Layer = (Pixmap, Grid);

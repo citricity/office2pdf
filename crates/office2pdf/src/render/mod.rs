@@ -1,4 +1,5 @@
 mod clipped_text;
+mod cmyk_pictures;
 mod effects;
 mod excel_fill_paint;
 pub(crate) mod excel_glyph_pacing;

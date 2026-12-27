@@ -19,6 +19,7 @@ struct Glyph {
     y: f64,
     /// The direction the text runs in, in degrees clockwise.
     angle: f64,
+    size: f64,
 }
 
 #[derive(Default)]
@@ -47,7 +48,7 @@ impl pdf_extract::OutputDev for Glyphs {
         transform: &pdf_extract::Transform,
         _width: f64,
         _spacing: f64,
-        _font_size: f64,
+        font_size: f64,
         character: &str,
     ) -> Result<(), pdf_extract::OutputError> {
         if !character.trim().is_empty() {
@@ -59,6 +60,7 @@ impl pdf_extract::OutputDev for Glyphs {
                     .atan2(transform.m11)
                     .to_degrees()
                     .rem_euclid(360.0),
+                size: font_size * transform.m11.hypot(transform.m12),
             });
         }
         Ok(())
@@ -717,6 +719,31 @@ fn justified_lines_reach_the_edge_but_the_last_does_not() {
 }
 
 #[test]
+fn the_first_line_of_every_justified_bullet_reaches_the_edge() {
+    let width = 30.0 + advance("m m m", 20.0) + 6.0;
+    let glyphs = Text::new(&["m m m m", "m m m m"])
+        .size(width, 200.0)
+        .style(|style| {
+            style.alignment = Some(Alignment::Justify);
+            style.indent_left = Some(30.0);
+            style.indent_first_line = Some(-30.0);
+        })
+        .body(|body| {
+            for paragraph in &mut body.paragraphs {
+                paragraph.marker = Some(PowerPointMarker {
+                    text: "-".to_string(),
+                    style: run("", FACE, 20.0).style,
+                    picture: None,
+                });
+            }
+        })
+        .glyphs();
+    let step = advance("m ", 20.0) + 3.0;
+    assert_near(glyphs[3].x - LEFT, 30.0 + 2.0 * step);
+    assert_near(glyphs[8].x - LEFT, 30.0 + 2.0 * step);
+}
+
+#[test]
 fn text_follows_a_marker_wider_than_its_hanging_indent() {
     let marked = |indent: f64, marker: &str| {
         Text::new(&["ab"])
@@ -1157,6 +1184,21 @@ fn an_equation_stands_on_the_line_and_makes_room_for_itself() {
     assert!(below.1 - tall.1 > 24.0 + 5.0, "{below:?}");
 }
 
+/// The frame has a fifth of an em of room, and what is in it keeps its line.
+#[test]
+fn a_framed_part_of_an_equation_stays_on_the_line() {
+    let glyphs = Text::of(vec![vec![equation(
+        &["\\u{78}#o2p-math-frame($\\u{79}$)\\u{7a}"],
+        false,
+    )]])
+    .glyphs();
+    let bare = Text::of(vec![vec![equation(&["\\u{78}\\u{79}\\u{7a}"], false)]]).glyphs();
+    assert_eq!((glyphs.len(), bare.len()), (3, 3));
+    assert_near(glyphs[0].y, glyphs[1].y);
+    assert_near(glyphs[1].y, glyphs[2].y);
+    assert!((glyphs[1].x - bare[1].x - 0.2 * 20.0).abs() < 0.8);
+}
+
 /// Measured with six wrapped equations, each at five alignments.
 #[test]
 fn a_long_equation_breaks_at_its_relations_and_its_lines_start_together() {
@@ -1367,4 +1409,269 @@ fn stacked_letters_of_a_missing_font_are_a_row_high() {
     };
     assert!(source(UprightCharacters::None).contains("v: \"verdana\""));
     assert!(source(UprightCharacters::All).contains("v: none"));
+}
+
+#[test]
+fn a_dash_is_kerned_with_the_letter_after_it_and_not_with_the_one_before() {
+    // PowerPoint's own output: `T-` and `T;` stand apart, `-T` close up.
+    let second = |text: &str, kerning| {
+        let mut run = run(text, FACE, 100.0);
+        run.style.pair_kerning = Some(kerning);
+        Text::of(vec![vec![run]]).glyphs()[1].x - LEFT
+    };
+    let kerned = PairKerning::AtOrAbovePt(1.0);
+    for apart in ["T-", "T;", "T-T"] {
+        assert_near(second(apart, kerned), advance("T", 100.0));
+    }
+    for close in ["-T", "\u{2013}T"] {
+        let dash: String = close.chars().take(1).collect();
+        assert_near(second(close, PairKerning::Never), advance(&dash, 100.0));
+        assert!(
+            second(close, kerned) < advance(&dash, 100.0) - 1.0,
+            "{close}"
+        );
+    }
+}
+
+#[test]
+fn an_emoji_is_a_part_of_its_own_with_all_that_changes_it() {
+    let length = |text: &str| emoji_end(text).map(|end| text[..end].chars().count());
+    assert_eq!(length("\u{1F600}a"), Some(1));
+    assert_eq!(length("\u{2705}\u{2705}"), Some(1));
+    // A heart is text unless a selector follows it, and an emoji is not if one does.
+    assert_eq!(length("\u{2764}"), None);
+    assert_eq!(length("\u{2764}\u{FE0F}b"), Some(2));
+    assert_eq!(length("\u{2B50}\u{FE0E}"), None);
+    assert_eq!(length("\u{1F44D}\u{1F3FD} "), Some(2));
+    assert_eq!(length("\u{1F468}\u{200D}\u{1F469}\u{200D}"), Some(4));
+    assert_eq!(length("a\u{1F600}"), None);
+    // Only a character with an emoji form can be asked for as one.
+    for text in [
+        "a\u{FE0F}",
+        " \u{FE0F}",
+        "\t\u{FE0F}",
+        "\n\u{FE0F}",
+        "1\u{FE0F}",
+    ] {
+        assert_eq!(length(text), None, "{text:?}");
+    }
+    assert_eq!(length("1\u{FE0F}\u{20E3}2"), Some(3));
+    // A joiner joins only pictures.
+    assert_eq!(length("\u{1F600}\u{200D} a"), Some(2));
+    assert_eq!(length("\u{1F600}\u{200D}\nb"), Some(2));
+    assert_eq!(
+        length("\u{1F468}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F468}"),
+        Some(6)
+    );
+    assert_eq!(length(""), None);
+}
+
+#[test]
+fn an_emoji_takes_the_room_of_the_windows_font() {
+    let width = |text: &str| {
+        let runs = vec![run(text, FACE, 40.0)];
+        let glyphs = Text::of(vec![runs]).glyphs();
+        let after = glyphs.iter().find(|glyph| glyph.character == "n");
+        after.expect("printed").x - LEFT
+    };
+    let room = width("\u{1F600}n");
+    let with_two = width("\u{1F600}\u{2764}\u{FE0F}n");
+    // A machine without a font for it has nothing to print it with.
+    if emoji_family().is_some() {
+        assert_near(room, 54.875);
+        assert_near(with_two, 2.0 * 54.875);
+    }
+}
+
+#[test]
+fn an_emoji_in_a_justified_line_prints() {
+    let glyphs = Text::new(&["\u{1F600} aa aa aa aa aa aa aa aa aa aa"])
+        .style(|style| style.alignment = Some(Alignment::Justify))
+        .size(120.0, 200.0)
+        .glyphs();
+    assert!(glyphs.iter().filter(|glyph| glyph.character == "a").count() == 20);
+}
+
+#[test]
+fn an_emoji_keeps_its_size_in_a_stretched_line() {
+    let emoji = |alignment, spacing: f64| {
+        let mut run = run("\u{1F600}n n\u{1F600}n", FACE, 20.0);
+        run.style.letter_spacing = Some(spacing);
+        Text::of(vec![vec![run]])
+            .size(400.0, 100.0)
+            .style(|style| {
+                style.alignment = Some(Alignment::Justify);
+                style.line_break_rules.justification = alignment;
+            })
+            .glyphs()
+    };
+    let plain = emoji(None, 0.0);
+    let stretched = emoji(Some(Justification::Letters), 0.0);
+    let spaced = emoji(None, 6.0);
+    if emoji_family().is_none() {
+        return;
+    }
+    let last = |glyphs: &[Glyph]| glyphs.last().expect("printed").x - LEFT;
+    // The line is filled, and yet the pictures are as large as before.
+    assert!(last(&stretched) > 380.0 && last(&plain) < 150.0);
+    for glyphs in [&stretched, &spaced] {
+        for (glyph, before) in glyphs.iter().zip(&plain) {
+            assert_near(glyph.size, before.size);
+        }
+    }
+}
+
+#[test]
+fn a_word_of_many_lines_loses_no_letter() {
+    // More letters on a line than are looked at together.
+    let word: String = ('a'..='z').cycle().take(3_000).collect();
+    let mut long = run(&word, FACE, 1.0);
+    long.style.pair_kerning = None;
+    let lines = Text::of(vec![vec![long]]).size(350.0, 100.0).lines();
+    assert!(lines.len() > 2 && lines[0].0.len() > 500, "{}", lines.len());
+    let read: String = lines.iter().map(|line| line.0.as_str()).collect();
+    assert_eq!(read, word);
+}
+
+#[test]
+fn an_ellipsis_after_an_emoji_is_as_large_as_the_letters() {
+    let glyphs = Text::new(&["aaaa \u{1F600}\u{B}aaaa"])
+        .body(|body| body.overflow = TextOverflow::Ellipsis)
+        .size(95.0, 24.0)
+        .glyphs();
+    // Room for the letters, the emoji and an ellipsis of 20pt text, not for
+    // one of the emoji's size.
+    if emoji_family().is_some() {
+        let mark = glyphs.iter().find(|glyph| glyph.character == "\u{2026}");
+        let filled = advance("aaaa ", 20.0) + 27.5;
+        assert_near(mark.expect("the ellipsis").x - LEFT, filled);
+    }
+}
+
+#[test]
+fn a_chain_of_thousands_of_joined_parts_converts() {
+    // Kerned text is cut before each semicolon, and none of the parts may
+    // start a line.
+    let kerned = |width: f64, wraps: bool| {
+        let mut run = run(&"a;".repeat(11_000), FACE, 4.0);
+        run.style.pair_kerning = Some(PairKerning::AtOrAbovePt(0.0));
+        let mut text = Text::of(vec![vec![run]]).size(width, 400.0);
+        text.text_box.no_wrap = !wraps;
+        text.glyphs().len()
+    };
+    assert!(kerned(400.0, true) > 2_000);
+    assert!(kerned(400.0, false) > 100);
+}
+
+#[test]
+fn a_latin_font_does_not_say_how_heavy_east_asian_text_is() {
+    let source = |east_asian: Option<&str>, bold: bool| {
+        let mut run = run("\u{4E2D}", "Segoe UI Semibold", 20.0);
+        run.style.bold = Some(bold);
+        run.style.east_asian_font_family = east_asian.map(str::to_string);
+        let mut context = GenCtx::new();
+        let mut styles = Styles::new(&mut context);
+        styles.index(&run, "\u{4E2D}", UprightCharacters::None);
+        styles.source
+    };
+    for family in [Some("Microsoft YaHei"), None] {
+        assert!(!source(family, false).contains("weight:"));
+        assert!(source(family, true).contains("weight: \"bold\""));
+    }
+}
+
+/// As PowerPoint printed a list of such bullets.
+#[test]
+fn a_symbol_bullet_may_be_named_by_its_windows_character() {
+    for (character, code) in [
+        ('\u{8C}', 0x8C),
+        ('\u{F08C}', 0x8C),
+        ('\u{152}', 0x8C),
+        ('\u{201A}', 0x82),
+        ('\u{17D}', 0x8E),
+        ('\u{2022}', 0x95),
+        ('\u{20AC}', 0x80),
+        ('\u{178}', 0x9F),
+        ('\u{FC}', 0xFC),
+        ('\u{2794}', 0x94),
+        ('\0', 0),
+    ] {
+        assert_eq!(symbol_code(character), code, "{character:?}");
+    }
+}
+
+#[test]
+fn a_circled_number_has_a_look_alike() {
+    let look_alike = |code| wingdings_look_alike("Wingdings", code);
+    assert_eq!(look_alike(0x81), Some("\u{2460}"));
+    assert_eq!(look_alike(0x8A), Some("\u{2469}"));
+    assert_eq!(look_alike(0x8B), None);
+    assert_eq!(look_alike(0x8C), Some("\u{2776}"));
+    assert_eq!(look_alike(0x95), Some("\u{277F}"));
+}
+
+#[test]
+fn east_asian_marks_count_with_the_whole_of_their_width_at_a_line_end() {
+    // Typst sets a mark that starts or ends a line at half its width, and
+    // measures it so; PowerPoint does not.
+    let japanese = |text: &str| {
+        let mut run = run(text, "Noto Sans CJK SC", 20.0);
+        run.style.line_language = Some(LineLanguage::Japanese);
+        Text::of(vec![vec![run]]).size(201.0, 200.0).lines()
+    };
+    let marks = japanese("「あい」「う」「」あいうえお");
+    let letters = japanese(&"あ".repeat(15));
+    if letters[0].0.chars().count() == 10 {
+        assert_eq!(marks[0].0.chars().count(), 10);
+    }
+}
+
+#[test]
+fn a_number_before_right_to_left_text_runs_with_its_alignment() {
+    let marker = |alignment| {
+        let text = Text::new(&["\u{5E9}"])
+            .style(|style| {
+                style.direction = Some(crate::ir::TextDirection::Rtl);
+                style.indent_left = Some(60.0);
+                style.indent_first_line = Some(-60.0);
+                style.alignment = alignment;
+            })
+            .body(|body| {
+                body.paragraphs[0].marker = Some(PowerPointMarker {
+                    text: "1.".to_string(),
+                    style: run("", FACE, 20.0).style,
+                    picture: None,
+                });
+            });
+        let glyphs = text.glyphs();
+        let at = |wanted: &str| {
+            let glyph = glyphs.iter().find(|glyph| glyph.character == wanted);
+            glyph.expect("the number").x
+        };
+        // The reader of the PDF takes a lone digit for one without a width.
+        at("1") < at(".") + 1.0
+    };
+    assert!(marker(None));
+    assert!(marker(Some(Alignment::Right)));
+    assert!(!marker(Some(Alignment::Center)));
+    assert!(!marker(Some(Alignment::Justify)));
+}
+
+#[test]
+fn heavy_families_are_slanted_and_thickened_as_windows_does() {
+    let source = |family: &str, bold: bool, italic: bool| {
+        let mut run = run("a", family, 20.0);
+        (run.style.bold, run.style.italic) = (Some(bold), Some(italic));
+        let mut context = GenCtx::new();
+        let mut styles = Styles::new(&mut context);
+        styles.index(&run, "a", UprightCharacters::None);
+        styles.source
+    };
+    // Arial Black has neither a bold nor an italic of its own.
+    assert!(source("Arial Black", false, true).contains("k: true"));
+    assert!(source("Arial Black", true, false).contains("stroke:"));
+    // Segoe UI Semibold is its own bold.
+    let plain = source("Segoe UI Semibold", false, false);
+    assert_eq!(source("Segoe UI Semibold", true, false), plain);
+    assert!(!plain.contains("stroke:"));
 }

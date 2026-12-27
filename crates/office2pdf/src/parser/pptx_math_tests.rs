@@ -43,14 +43,25 @@ fn no_text_of_an_equation_is_read_as_typst() {
 }
 
 #[test]
-fn a_line_may_end_before_an_operator_between_two_terms() {
+fn a_line_may_end_at_an_operator_between_two_terms() {
+    // On lines of its own an equation breaks before the operator.
     let empty = r##"#math.class("normal", box())"##;
     assert_eq!(
-        inline(&run("x=\u{2212}y+z")),
+        contents(typst_math(&run("x=\u{2212}y+z"), true)),
         [
             r"\u{78}".to_string(),
             format!(r"{empty}\u{{3d}}\u{{2212}}\u{{79}}"),
             format!(r"{empty}\u{{2b}}\u{{7a}}"),
+        ]
+    );
+    // Within text it breaks after it, and the next line starts without the
+    // room that follows the operator.
+    assert_eq!(
+        inline(&run("x=\u{2212}y+z")),
+        [
+            r"\u{78}\u{3d}",
+            r"#h(5em / 18)\u{2212}\u{79}\u{2b}",
+            r"#h(4em / 18)\u{7a}",
         ]
     );
     // None starts at the sign of a number, or within a structure.
@@ -69,6 +80,31 @@ fn letters_slant_and_stand_close_and_numbers_stay_whole() {
         [r##"#"\u{31}\u{2c}\u{32}\u{33}\u{34}";\u{2e}"##.to_string()]
     );
     assert_eq!(inline(&run("x y")), [r"\u{78}#h(0.25em)\u{79}"]);
+}
+
+#[test]
+fn capital_greek_slants_and_a_colon_stands_against_what_is_before_it() {
+    assert_eq!(inline(&run("\u{393}")), [r"\u{1d6e4}"]);
+    assert_eq!(
+        inline(&run("f:A")),
+        [r##"\u{66}#math.class("punctuation", $\u{3a}$)\u{41}"##]
+    );
+}
+
+#[test]
+fn a_fraction_is_at_full_size_anywhere_but_in_a_script() {
+    let fraction = element("f", &[("num", "a"), ("den", "b")]);
+    let nested = |outer: &str, part: &str| {
+        display(&format!(
+            "<m:{outer}><m:{part}>{fraction}</m:{part}></m:{outer}>"
+        ))
+    };
+    assert!(nested("f", "den").contains("math.display"));
+    assert!(!nested("sSup", "sup").contains("math.display"));
+    assert!(nested("borderBox", "e").contains("frame($#math.display("));
+    // In a line of text every fraction is small.
+    let inside = format!("<m:f><m:den>{fraction}</m:den></m:f>");
+    assert!(!inline(&inside).concat().contains("math.display"));
 }
 
 #[test]

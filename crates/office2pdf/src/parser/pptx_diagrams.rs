@@ -8,7 +8,9 @@ use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use super::package::{load_slide_images, parse_rels_xml, rels_path_for, resolve_relative_path};
+use super::scene3d::DiagramView;
 use super::slides::{SlideChoices, parse_smartart_drawing};
+use super::style_picture::add_theme_pictures;
 use super::{ColorMapData, ThemeData, emu_to_pt, read_zip_entry};
 use crate::ir::FixedElement;
 use crate::parser::smartart::SmartArtRef;
@@ -72,6 +74,10 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
             .collect(),
     };
     let frame_emu = (diagram.cx, diagram.cy);
+    let size = (emu_to_pt(diagram.cx), emu_to_pt(diagram.cy));
+    let view: Option<DiagramView> = quick_style
+        .as_deref()
+        .and_then(|style| DiagramView::read(style, size));
     let origin = (emu_to_pt(diagram.x), emu_to_pt(diagram.y));
 
     let shows_lost_text: bool = cached
@@ -85,9 +91,18 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
         && let (Some(cached), Some(path)) = (cached, drawing_path)
     {
         let completed = complete_drawing(&cached, &parts, &diagram_theme, frame_emu);
-        let images = load_slide_images(&path, archive);
+        let mut images = load_slide_images(&path, archive);
+        add_theme_pictures(&mut images, theme, archive);
         let drawing = completed.as_deref().unwrap_or(&cached);
-        let elements = parse_smartart_drawing(drawing, theme, color_map, &images, origin, choices);
+        let elements = parse_smartart_drawing(
+            drawing,
+            theme,
+            color_map,
+            &images,
+            origin,
+            view.as_ref(),
+            choices,
+        );
         if !elements.is_empty() {
             return elements;
         }
@@ -97,10 +112,19 @@ pub(super) fn diagram_elements<R: Read + std::io::Seek>(
         return Vec::new();
     };
     // Pictures a user put in a shape belong to the data part.
-    let images = data_path
+    let mut images = data_path
         .map(|path| load_slide_images(&path, archive))
         .unwrap_or_default();
-    parse_smartart_drawing(&drawing, theme, color_map, &images, origin, choices)
+    add_theme_pictures(&mut images, theme, archive);
+    parse_smartart_drawing(
+        &drawing,
+        theme,
+        color_map,
+        &images,
+        origin,
+        view.as_ref(),
+        choices,
+    )
 }
 
 /// Whether a drawing or a diagram's data holds text in an `<a:t>`, whatever its

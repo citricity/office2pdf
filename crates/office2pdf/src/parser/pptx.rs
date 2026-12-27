@@ -85,6 +85,8 @@ mod diagrams;
 mod duotone;
 #[path = "pptx_effects.rs"]
 mod effects;
+#[path = "pptx_face_union.rs"]
+mod face_union;
 #[path = "pptx_geometry_guides.rs"]
 pub(crate) mod geometry_guides;
 #[path = "pptx_group_frame.rs"]
@@ -113,6 +115,8 @@ pub(crate) mod shapes;
 pub(super) mod sheet_text;
 #[path = "pptx_slides.rs"]
 mod slides;
+#[path = "pptx_style_picture.rs"]
+mod style_picture;
 #[path = "pptx_table_format.rs"]
 mod table_format;
 #[path = "pptx_table_layout.rs"]
@@ -151,7 +155,7 @@ struct Relationship {
 #[derive(Debug, Clone)]
 struct SlideImageAsset {
     path: String,
-    data: Vec<u8>,
+    data: crate::ir::ImageBytes,
     source: SlideImageSource,
     /// The frame a legacy VML shape gives the picture it names.
     vml: Option<vml::VmlFrame>,
@@ -308,7 +312,7 @@ impl PptxBulletDefinition {
             && let Some(format) = asset.format()
         {
             bullet.picture = Some(crate::ir::MarkerPicture {
-                data: asset.data.clone().into(),
+                data: asset.data.clone(),
                 format,
             });
         }

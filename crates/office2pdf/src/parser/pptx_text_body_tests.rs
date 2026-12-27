@@ -15,6 +15,19 @@ fn auto_number_schemes_format_their_numbers() {
         ("arabicDbPeriod", 3, "\u{FF13}\u{FF0E}"),
         ("ea1ChsPeriod", 23, "\u{4E8C}\u{5341}\u{4E09}."),
         ("ea1JpnKorPlain", 3, "\u{4E09}"),
+        ("ea1JpnChsDbPeriod", 3, "\u{4E09}\u{FF0E}"),
+        ("arabicDbPlain", 12, "\u{FF11}\u{FF12}"),
+        ("arabic1Minus", 3, "ت-"),
+        ("arabic2Minus", 3, "ج-"),
+        ("hebrew2Minus", 4, "ד-"),
+        ("hebrew2Minus", 15, "טו-"),
+        ("hebrew2Minus", 1_000_000, "1000000-"),
+        ("thaiAlphaPeriod", 4, "ง."),
+        ("thaiAlphaParenBoth", 1, "(ก)"),
+        ("thaiNumParenR", 12, "๑๒)"),
+        ("hindiAlphaPeriod", 2, "आ."),
+        ("hindiAlpha1Period", 2, "ख."),
+        ("hindiNumPeriod", 4, "४."),
         ("arabicPeriod", u32::MAX, "4294967295."),
     ];
     for (scheme, number, expected) in cases {
@@ -23,6 +36,39 @@ fn auto_number_schemes_format_their_numbers() {
     // Hostile start numbers stay bounded.
     assert!(format_auto_number("alphaLcPeriod", u32::MAX).len() < 2_000);
     assert!(format_auto_number("romanUcPeriod", u32::MAX).len() < 60);
+}
+
+#[test]
+fn circled_numbers_of_wingdings_name_that_font_up_to_ten() {
+    let marker = |scheme: &str, start_at| {
+        let marker = PptxListMarker::Ordered {
+            auto_numbering: PptxAutoNumbering {
+                level: 0,
+                scheme: scheme.to_string(),
+                numbering_pattern: None,
+                start_at: Some(start_at),
+            },
+            marker_style: None,
+        };
+        let marker = Numbering::default()
+            .marker(&entry(0, Some(marker), "text"), false)
+            .expect("a number");
+        (marker.text, marker.style.font_family)
+    };
+    let wingdings = Some("Wingdings".to_string());
+    assert_eq!(
+        marker("circleNumWdWhitePlain", 2),
+        ("\u{82}".to_string(), wingdings.clone())
+    );
+    assert_eq!(
+        marker("circleNumWdBlackPlain", 10),
+        ("\u{95}".to_string(), wingdings)
+    );
+    assert_eq!(marker("circleNumWdBlackPlain", 11).1, None);
+    assert_eq!(
+        marker("circleNumDbPlain", 2),
+        ("\u{2461}".to_string(), None)
+    );
 }
 
 fn entry(level: u32, marker: Option<PptxListMarker>, text: &str) -> PptxParagraphEntry {

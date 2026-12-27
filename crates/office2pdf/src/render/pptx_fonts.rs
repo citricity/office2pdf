@@ -273,6 +273,8 @@ const INSTALLED: &[(&str, &str)] = &[
     ("garamond", "Sarmond"),
     ("lucida sans unicode", "Sarcida"),
     ("segoe ui light", "Selawik Light"),
+    ("segoe ui semibold", "Selawik Semibold"),
+    ("segoe ui semilight", "Selawik Light"),
     ("symbol", "Wine Symbol"),
     ("wingdings", "Wine Wingdings"),
     ("book antiqua", "Times New Roman"),
@@ -378,6 +380,11 @@ pub(crate) fn slide_font_stand_ins(family: &str) -> Vec<&'static str> {
     (first.into_iter().chain(second).chain(third).chain(base)).collect()
 }
 
+/// Whether `printed` is what stands in here for the font `asked`.
+pub(super) fn is_stand_in(printed: &str, asked: &str) -> bool {
+    missing_stand_in(asked.trim()) == Some(printed)
+}
+
 /// Whether PowerPoint prints `family` in some other font of its own choice.
 pub(super) fn has_stand_in(family: &str) -> bool {
     stand_in(&family.trim().to_lowercase()).is_some()
@@ -445,6 +452,10 @@ const ASCII_ADVANCES: &[(&str, Faces)] = &[
     ("microsoft yahei", Faces::Bold),
     ("ms gothic", Faces::One),
     ("ms pgothic", Faces::One),
+    ("segoe ui", Faces::BoldAndItalic),
+    ("segoe ui light", Faces::Italic),
+    ("segoe ui semibold", Faces::Italic),
+    ("segoe ui semilight", Faces::Italic),
     ("palatino linotype", Faces::BoldAndItalic),
     ("simsun", Faces::One),
     ("verdana", Faces::BoldAndItalic),
@@ -455,6 +466,7 @@ const ASCII_ADVANCES: &[(&str, Faces)] = &[
 enum Faces {
     One,
     Bold,
+    Italic,
     BoldAndItalic,
 }
 
@@ -463,8 +475,9 @@ enum Faces {
 pub(super) fn missing_ascii_advances(family: &str, style: &TextStyle) -> Option<String> {
     let name = family.trim().to_lowercase();
     let (name, faces) = ASCII_ADVANCES.iter().find(|(font, _)| *font == name)?;
-    let is_bold = *faces != Faces::One && style.bold == Some(true);
-    let is_italic = *faces == Faces::BoldAndItalic && style.italic == Some(true);
+    let is_bold = matches!(faces, Faces::Bold | Faces::BoldAndItalic) && style.bold == Some(true);
+    let is_italic =
+        matches!(faces, Faces::Italic | Faces::BoldAndItalic) && style.italic == Some(true);
     let bold = if is_bold { " bold" } else { "" };
     let italic = if is_italic { " italic" } else { "" };
     (!is_primary_font_available(family)).then(|| format!("{name}{bold}{italic}"))

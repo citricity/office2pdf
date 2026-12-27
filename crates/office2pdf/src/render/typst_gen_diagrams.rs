@@ -4,6 +4,8 @@ use crate::render::font_subst;
 
 #[path = "typst_gen_chart_excel.rs"]
 mod chart_excel;
+#[path = "typst_gen_chart_gradient.rs"]
+mod chart_gradient;
 #[path = "typst_gen_chart_table.rs"]
 mod chart_table;
 #[path = "typst_gen_chartex.rs"]
@@ -99,12 +101,22 @@ pub(crate) fn automatic_chart_palette(chart: &Chart) -> Vec<Color> {
 
 /// Keep conversion warnings aligned with the renderer's actual fallback choice.
 pub(crate) fn chart_uses_data_table(chart: &Chart) -> bool {
+    if prints_stock_numbers(chart) && !chart_excel::lays_out(chart) {
+        return true;
+    }
     matches!(chart_variant(chart), ChartVariant::FramedFallback)
         && !chart.series.is_empty()
         && !matches!(
             chart.chart_type,
             ChartType::Bar | ChartType::Column | ChartType::Line | ChartType::Pie
         )
+}
+
+/// Whether `chart` is a stock chart, of which only the layout of Excel on
+/// Windows and of slides draws the marks: the others print its numbers, for
+/// its lines are hidden.
+fn prints_stock_numbers(chart: &Chart) -> bool {
+    chart.axis_details.stock && matches!(chart.chart_type, ChartType::Line)
 }
 
 /// Height budget a chart must stay within to be kept atomic, in points.
@@ -273,6 +285,16 @@ fn generate_chart_body(
     if let Some(frame) = frame.filter(|_| chart_excel::lays_out(chart)) {
         return chart_excel::generate(out, chart, frame);
     }
+    let as_table: Chart;
+    let chart: &Chart = if prints_stock_numbers(chart) {
+        as_table = Chart {
+            chart_type: ChartType::Other("Stock Chart".to_string()),
+            ..chart.clone()
+        };
+        &as_table
+    } else {
+        chart
+    };
     match chart_variant(chart) {
         ChartVariant::AxisPlot => {
             return generate_chart_axis(out, chart, frame, sheet_frame_origin_pt);
@@ -1134,6 +1156,26 @@ fn general_label(value: f64) -> String {
     )
 }
 
+/// What a number printed on a value axis (`axis`), or in a label of its series, stands
+/// for one of (`<c:dispUnits>`). Only the layout of Excel on Windows and of
+/// slides scales its axes so.
+fn display_unit(chart: &Chart, role: crate::ir::ChartValueAxisRole, axis: bool) -> f64 {
+    let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
+    if !(details.on_slide || details.windows_worksheet) {
+        return 1.0;
+    }
+    // Shares of a whole are not counted in a unit.
+    if axis && axis_counts_shares(chart, role) {
+        return 1.0;
+    }
+    match role {
+        crate::ir::ChartValueAxisRole::Primary => &details.value_unit,
+        crate::ir::ChartValueAxisRole::Secondary => &details.secondary_value_unit,
+    }
+    .as_ref()
+    .map_or(1.0, |unit| unit.size)
+}
+
 /// A value-axis tick label. A 100% stacked chart's axis is laid out over
 /// 0..100, the shares of each stack, while its number format reads a share as
 /// a fraction (`0%` prints 1 as `100%`), so its ticks are formatted as
@@ -1682,46 +1724,18 @@ fn chart_area_stroke(outline: &ChartAreaOutline, host: crate::ir::ChartHost) -> 
 /// A stated solid fill belongs to the full chart space, including its title.
 /// Both an absent fill and explicit `noFill` preserve today's transparent
 /// output, while remaining distinct in the IR for host defaults (#1217).
-fn chart_area_fill(fill: &ChartAreaFill) -> String {
+///
+/// `size` is the width and height of what it fills, where they are known.
+fn chart_area_fill(fill: &ChartAreaFill, size: Option<(f64, f64)>) -> String {
     match fill {
         ChartAreaFill::Unspecified | ChartAreaFill::Transparent => "none".to_string(),
         ChartAreaFill::Solid(color) => format!("rgb({}, {}, {})", color.r, color.g, color.b),
-        // Windows Excel paints a `path` gradient out from the chart's centre
-        // and a linear one along its angle; both are drawn from their end
-        // stops.
-        ChartAreaFill::Gradient(gradient) => {
-            // A stop's `<a:alpha>` and its `pos` are kept: PowerPoint paints
-            // a translucent gradient as a wash over the slide, not opaque.
-            let stop = |color: &Color, opacity: f64| -> String {
-                if opacity >= 1.0 {
-                    rgb(color)
-                } else {
-                    rgb_with_alpha(color, (opacity * 255.0).round() as u8)
-                }
-            };
-            let start: String = stop(&gradient.start, gradient.stop_opacities.0);
-            let end: String = stop(&gradient.end, gradient.stop_opacities.1);
-            let (from, to) = gradient.stop_positions;
-            // Typst's stops must run from 0% to 100%: the colour is flat
-            // before the first stated stop and after the last.
-            let stops: String = if from <= 0.0 && to >= 1.0 || from >= to {
-                format!("{start}, {end}")
-            } else {
-                format!(
-                    "({start}, 0%), ({start}, {}%), ({end}, {}%), ({end}, 100%)",
-                    format_f64(from * 100.0),
-                    format_f64(to * 100.0)
-                )
-            };
-            if gradient.radial {
-                format!("gradient.radial({stops})")
-            } else {
-                format!(
-                    "gradient.linear({stops}, angle: {}deg)",
-                    format_f64(gradient.angle_deg)
-                )
-            }
+        ChartAreaFill::Pattern(pattern) => {
+            let mut paint = String::new();
+            super::shapes::write_pattern_fill(&mut paint, pattern);
+            paint
         }
+        ChartAreaFill::Gradient(gradient) => chart_gradient::paint(gradient, size),
     }
 }
 
@@ -2964,6 +2978,7 @@ pub(super) fn data_label_text_sharing<'a>(
         return None;
     }
     let value: f64 = series.value_at_point(category_index)?;
+    let printed_value: f64 = value / display_unit(chart, series.value_axis, false);
     let capitals: bool = prints_capitals(chart, labels.text_style);
     let series_part = || {
         let written = || {
@@ -2983,7 +2998,7 @@ pub(super) fn data_label_text_sharing<'a>(
         own => own.or_else(|| series_label_number_format(series)),
     };
     let value_part = || {
-        formatted_with_padding(chart, value, format, |value| {
+        formatted_with_padding(chart, printed_value, format, |value| {
             chart_data_label_text(value, None)
         })
     };
@@ -5966,7 +5981,7 @@ const CHART_AREA_TITLE_PT: f64 = 11.0;
 /// "차트 제목". No language in the package predicts that, so the English
 /// placeholder is written for every one of them; what the layout turns on is
 /// that a string is printed and takes a band, not which one (issue #1146).
-const AUTOMATIC_CHART_TITLE: &str = "Chart Title";
+use crate::parser::chart::AUTOMATIC_CHART_TITLE;
 
 /// The name a series that states none (`c:tx` absent) prints under.
 ///
@@ -6344,7 +6359,7 @@ fn write_chart_area_start(
         write_paint_box_start(
             out,
             (area_w, area_h),
-            &chart_area_fill(&chart.chart_area_fill),
+            &chart_area_fill(&chart.chart_area_fill, Some((area_w, area_h))),
             &chart_area_stroke(&chart.chart_area_outline, chart.host),
         );
         if let (crate::ir::ChartHost::Presentation, Some(layout), Some(frame)) =
@@ -6381,7 +6396,7 @@ fn write_chart_area_start(
     let content_fill: String = if wraps_title {
         "none".to_string()
     } else {
-        chart_area_fill(&chart.chart_area_fill)
+        chart_area_fill(&chart.chart_area_fill, Some(content_extent))
     };
     write_paint_box_start(out, content_extent, &content_fill, &content_stroke);
     wraps_title
@@ -7094,6 +7109,8 @@ struct AxisLegendItem {
     /// Whether the entry is one point of a chart varying its colours by
     /// point, rather than a whole series.
     by_point: bool,
+    /// Which point.
+    point: usize,
 }
 
 /// The entries an axis plot's legend lists, in order.
@@ -7104,7 +7121,13 @@ struct AxisLegendItem {
 /// would describe none of the differently coloured bars (issue #2644).
 fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
     let series: &[crate::ir::ChartSeries] = &chart.series;
-    if chart.vary_colors
+    // PowerPoint, and Excel on Windows, name the points of a lone bar series,
+    // too, as soon as one of them states a look of its own.
+    let windows: bool = chart.axis_details.on_slide || chart.axis_details.windows_worksheet;
+    let own_points: bool = windows
+        && matches!(chart.chart_type, ChartType::Bar | ChartType::Column)
+        && matches!(series, [only] if !only.point_fill_modes.is_empty());
+    if (chart.vary_colors || own_points)
         && let [only] = series
         && !only.legend_hidden
     {
@@ -7122,16 +7145,28 @@ fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
                         &category_as_written(chart, index).unwrap_or_else(|| category.clone()),
                     ),
                 ),
-                color: category_color(
-                    only,
-                    index,
-                    &CHART_SERIES_COLORS,
-                    &chart.theme_accent_colors,
-                ),
+                color: if chart.vary_colors {
+                    category_color(
+                        only,
+                        index,
+                        &CHART_SERIES_COLORS,
+                        &chart.theme_accent_colors,
+                    )
+                } else {
+                    series_fill(only, 0, index, &chart.theme_accent_colors)
+                },
                 by_point: true,
+                point: index,
             })
             .collect();
     }
+    series_legend_items(chart)
+}
+
+/// One entry for each series whose `c:legendEntry` is not deleted, as a data
+/// table lists them, too, whatever the legend names.
+fn series_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
+    let series: &[crate::ir::ChartSeries] = &chart.series;
     (0..series.len())
         .filter(|index| !series[*index].legend_hidden)
         .map(|index| AxisLegendItem {
@@ -7142,6 +7177,7 @@ fn axis_legend_items(chart: &Chart) -> Vec<AxisLegendItem> {
                 .unwrap_or_else(|| default_series_name(chart, index)),
             color: series_color(&series[index], index, 0, &chart.theme_accent_colors),
             by_point: false,
+            point: 0,
         })
         .collect()
 }
@@ -9586,10 +9622,15 @@ fn generate_chart_line_plot(
 /// The paint an area series fills with: its preset pattern, or its colour
 /// at the opacity it states, else its colour.
 fn area_fill_paint(series: &crate::ir::ChartSeries, color: &str) -> String {
-    match series.area_paint {
+    area_paint(series.area_paint.as_ref(), color)
+}
+
+/// [`area_fill_paint`] for any paint, a gradient giving way to `color`.
+fn area_paint(paint: Option<&crate::ir::ChartAreaPaint>, color: &str) -> String {
+    match paint {
         Some(crate::ir::ChartAreaPaint::Pattern(pattern)) => {
             let mut paint = String::new();
-            super::shapes::write_pattern_fill(&mut paint, &pattern);
+            super::shapes::write_pattern_fill(&mut paint, pattern);
             paint
         }
         Some(crate::ir::ChartAreaPaint::Translucent(alpha)) => format!(

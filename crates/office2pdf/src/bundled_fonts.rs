@@ -121,7 +121,7 @@ impl OfficeStandIn {
 
 /// More of them, for slides alone: the ones a sheet or a letter takes are
 /// left as they are until they are measured there.
-pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 12] = [
+pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 14] = [
     OfficeStandIn::new(
         "cambria",
         "Sarbria",
@@ -193,6 +193,16 @@ pub(crate) static SLIDE_STAND_INS: [OfficeStandIn; 12] = [
         "segoe ui light",
         "Selawik",
         &[include_bytes!("../fonts/Selawik-Light.ttf")],
+    ),
+    OfficeStandIn::new(
+        "segoe ui semilight",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Light.ttf")],
+    ),
+    OfficeStandIn::new(
+        "segoe ui semibold",
+        "Selawik",
+        &[include_bytes!("../fonts/Selawik-Semibold.ttf")],
     ),
     OfficeStandIn::new(
         "symbol",
@@ -402,6 +412,7 @@ mod tests {
             ("Sarklin", &[400]),
             ("Sarcida", &[400]),
             ("Selawik", &[300]),
+            ("Selawik", &[600]),
             ("Sarbria", &[400, 700, 400, 700]),
             ("Sarsolas", &[400, 700]),
             ("Sarvrit", &[400, 700]),
@@ -410,17 +421,18 @@ mod tests {
             ("Wine Symbol", &[400]),
             ("Wine Wingdings", &[400]),
         ] {
-            let stand_in = SLIDE_STAND_INS
+            let found: Vec<Vec<u16>> = SLIDE_STAND_INS
                 .iter()
-                .find(|stand_in| stand_in.family == family)
-                .expect("a bundled stand-in");
-            let fonts = stand_in.fonts();
-            assert!(fonts.iter().all(|font| font.info().family == family));
-            let found: Vec<u16> = fonts
-                .iter()
-                .map(|font| font.info().variant.weight.to_number())
+                .filter(|stand_in| stand_in.family == family)
+                .map(|stand_in| {
+                    let fonts = stand_in.fonts().iter();
+                    fonts
+                        .inspect(|font| assert_eq!(font.info().family, family))
+                        .map(|font| font.info().variant.weight.to_number())
+                        .collect()
+                })
                 .collect();
-            assert_eq!(found, weights, "{family}");
+            assert!(found.contains(&weights.to_vec()), "{family}: {found:?}");
         }
     }
 
