@@ -234,6 +234,7 @@ impl ShapeBuilder {
                 rotation_deg: self.rotation_deg,
                 opacity: self.fill_opacity,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
             },
             width,

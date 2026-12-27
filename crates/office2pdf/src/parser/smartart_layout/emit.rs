@@ -25,6 +25,13 @@ fn emu(millimetres: f64) -> i64 {
 /// Adjust values as DrawingML counts them. Layouts give fractions, and
 /// degrees for the shapes whose adjustments are angles.
 fn adjustments(node: &Node<'_>) -> Vec<Option<f64>> {
+    let [width, height] = node.solve.size;
+    if let Some(slant) = node.solve.slant
+        && node.outline() == Some("trapezoid")
+        && width.min(height) > 0.0
+    {
+        return vec![Some((slant / width.min(height) * 100_000.0).round())];
+    }
     let Some(list) = node.shape.and_then(|shape| shape.child("adjLst")) else {
         return Vec::new();
     };

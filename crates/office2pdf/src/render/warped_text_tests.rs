@@ -120,3 +120,53 @@ fn a_camera_turns_the_letters_about_their_middle() {
     assert!(near(at(30.0, 30.0), (30.0, 30.0)));
     assert!(near(at(50.0, 30.0), (30.0, 50.0)));
 }
+
+/// PowerPoint gave the letters of a WordArt a linear gradient over the box
+/// round them, and a circular one a radius of half that box's diagonal.
+#[test]
+fn a_gradient_spans_the_letters_drawn() {
+    fn containers(frame: &Frame, found: &mut Vec<Size>) {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => containers(&group.frame, found),
+                FrameItem::Shape(shape, _) if matches!(shape.fill, Some(Paint::Gradient(_))) => {
+                    found.push(frame.size());
+                }
+                _ => {}
+            }
+        }
+    }
+    let marker: String = warp_marker(
+        "textInflate",
+        (200.0, 100.0),
+        &[0.5],
+        &[],
+        Fit::default(),
+        None,
+    );
+    let spans = |kind: &str| {
+        let source: String = format!(
+            "#set text(font: \"Libertinus Serif\", size: 20pt, \
+             fill: gradient.{kind}(red, blue, relative: \"parent\"))\n\
+             #box(width: 200pt, height: 100pt, clip: true)[\
+             #place(top + left, metadata(\"{marker}\"))#place(top + left)[HEH]]"
+        );
+        let world = crate::render::pdf::MinimalWorld::new(&source, &[], &[]);
+        let document = typst::compile::<typst_layout::PagedDocument>(&world)
+            .output
+            .expect("compiles");
+        let mut pages = document.pages().to_vec();
+        warp_marked_text(&mut pages);
+        let mut found = Vec::new();
+        containers(&pages[0].frame, &mut found);
+        assert_eq!(found.len(), 1, "one shape for all the letters");
+        (found[0].x.to_pt(), found[0].y.to_pt())
+    };
+    let (width, height) = spans("linear");
+    assert!(
+        (width - 200.0).abs() < 1.0 && height < 100.5,
+        "{width} {height}"
+    );
+    let (across, down) = spans("radial");
+    assert!((across - width.hypot(height)).abs() < 1e-6 && across == down);
+}

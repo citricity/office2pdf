@@ -525,3 +525,30 @@ fn a_curved_connector_is_an_arrow_round_its_circle() {
         "{back}"
     );
 }
+
+/// The levels of a pyramid are cut from one triangle: a lone level is all of
+/// it, as PowerPoint draws it, and the lower of two starts where the upper ends.
+#[test]
+fn a_pyramids_levels_have_the_sides_of_one_triangle() {
+    let layout = definition(
+        "<dgm:alg type=\"pyra\"><dgm:param type=\"linDir\" val=\"fromB\"/></dgm:alg><dgm:shape/>\
+         <dgm:forEach axis=\"ch\" ptType=\"node\"><dgm:layoutNode name=\"slice\">\
+         <dgm:alg type=\"composite\"/><dgm:shape/><dgm:layoutNode name=\"level\" \
+         styleLbl=\"node1\"><dgm:alg type=\"sp\"/><dgm:shape type=\"trapezoid\"/>\
+         </dgm:layoutNode></dgm:layoutNode></dgm:forEach>",
+    );
+    let slants = |points: &[(&str, &str, &str)]| -> Vec<i64> {
+        draw(&data(points, "", ""), &layout, None)
+            .expect("a drawing")
+            .split("fmla=\"val ")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].parse().unwrap())
+            .collect()
+    };
+    // 100 by 50 mm: half the width over the height, then the same of a half.
+    assert_eq!(slants(&[("1", "doc", "One")]), [100_000]);
+    assert_eq!(
+        slants(&[("1", "doc", "One"), ("2", "doc", "Two")]),
+        [100_000, 100_000]
+    );
+}

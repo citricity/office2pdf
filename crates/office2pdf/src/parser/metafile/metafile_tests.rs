@@ -602,3 +602,31 @@ fn a_hatch_brush_draws_its_lines() {
         assert_eq!(opaque.get_pixel(0, row).0, [255, 255, 255, 255]);
     }
 }
+
+/// In a picture that also holds EMF+ records, a line is an outline already as
+/// wide as the line, with a hair round it that PowerPoint does not show.
+#[test]
+fn the_hair_round_a_widened_line_is_left_out() {
+    let mut header = i32s(&[32]);
+    header.extend(b"EMF+");
+    header.extend(i16s(&[0x4001, 1]));
+    header.extend(i32s(&[28, 16, 0, 1, 96, 96]));
+    let header = emr(70, &header);
+    let figure = |pen: i32| {
+        [
+            emr(38, &i32s(&[1, 0, 1, 0, pen])),
+            emf_select(1),
+            emr(39, &i32s(&[2, 0, 0xFF, 0])),
+            emf_select(2),
+            emr(59, &[]),
+            emf_polygon(&[10, 10, 50, 10, 50, 50]),
+            emr(60, &[]),
+            emr(63, &i32s(&[0, 0, 100, 100])),
+        ]
+        .concat()
+    };
+    let strokes = |records: &[Vec<u8>]| svg(&emf(100, 100, records)).matches("stroke=").count();
+    assert_eq!(strokes(&[header.clone(), figure(0xFF)]), 0);
+    assert_eq!(strokes(&[header, figure(0xFF00)]), 1);
+    assert_eq!(strokes(&[figure(0xFF)]), 1);
+}

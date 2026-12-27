@@ -6,10 +6,12 @@ use quick_xml::events::{BytesStart, Event};
 
 use super::super::xml_util::{get_attr_i64, get_attr_str};
 use super::group_frame::{GroupFrame, Placement, place_in_groups};
-use super::theme::{ColorMapData, ParsedColor, ThemeData, parse_color_from_empty};
+use super::theme::{
+    ColorMapData, ParsedColor, ThemeData, parse_color_from_empty, parse_shape_gradient_fill,
+};
 use crate::ir::{
     EffectPose, EffectShadow, EffectedElement, Effects, FixedElement, FixedElementKind, Glow,
-    Reflection,
+    GradientFill, Reflection,
 };
 use crate::parser::units::emu_to_pt;
 
@@ -65,7 +67,19 @@ pub(super) fn read_effects(
     theme: &ThemeData,
     color_map: &ColorMapData,
 ) -> Effects {
+    read_effects_and_overlay(reader, theme, color_map).0
+}
+
+/// [`read_effects`], and the gradient that an `a:fillOverlay` multiplies the
+/// shape's fill by.
+pub(super) fn read_effects_and_overlay(
+    reader: &mut Reader<&[u8]>,
+    theme: &ThemeData,
+    color_map: &ColorMapData,
+) -> (Effects, Option<GradientFill>) {
     let mut effects = Effects::default();
+    let mut overlay: Option<GradientFill> = None;
+    let mut multiplies: bool = false;
     let mut depth: usize = 1;
     while let Ok(event) = reader.read_event() {
         match event {
@@ -75,9 +89,16 @@ pub(super) fn read_effects(
                     let color: Option<ParsedColor> = read_color(reader, theme, color_map);
                     take_colored(&mut effects, &start, color);
                 }
+                // Reads the gradient's end too.
+                b"gradFill" if multiplies => {
+                    overlay = parse_shape_gradient_fill(reader, theme, color_map);
+                }
                 name => {
                     depth += 1;
                     match name {
+                        b"fillOverlay" => {
+                            multiplies = get_attr_str(e, b"blend").as_deref() == Some("mult");
+                        }
                         b"reflection" => effects.reflection = Some(reflection(e)),
                         b"softEdge" => effects.soft_edge = soft_edge(e),
                         _ => {}
@@ -106,7 +127,7 @@ pub(super) fn read_effects(
             _ => {}
         }
     }
-    effects
+    (effects, overlay)
 }
 
 /// The colour in an effect whose start was just read, to that effect's end.

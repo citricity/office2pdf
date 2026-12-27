@@ -195,7 +195,12 @@ pub(super) fn drawingml_stroke_value_with_paint(side: &BorderSide, paint: &str) 
             super::border_line_style_to_typst(side.style)
         ));
     }
-    parts.push(format!("join: \"{}\"", drawingml_join_name(side.join)));
+    let join: &str = drawingml_join_name(side.join);
+    parts.push(format!("join: \"{join}\""));
+    if join == "miter" {
+        // Office's limit, whatever the file's own says; Typst's is 4.
+        parts.push("miter-limit: 10".to_string());
+    }
     if let Some(cap) = drawingml_cap_name(side.cap) {
         parts.push(format!("cap: \"{cap}\""));
     }

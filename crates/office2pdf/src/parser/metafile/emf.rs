@@ -101,6 +101,7 @@ impl Player {
             12 => self.dc.state.mapping.viewport_origin = pair(record, 8)?,
             // The resolution an EMF+ header states overrides the device's.
             70 if record.get(12..18) == Some(b"EMF+\x01\x40") => {
+                self.dc.widened_lines = true;
                 self.set_dpi(pair(record, 36)?);
             }
             15 => {

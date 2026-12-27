@@ -6904,6 +6904,7 @@ fn a_page_anchored_header_shape_reserves_space_without_measurable_text_metrics()
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
             }),
             frame: HeaderFooterFrame {
@@ -7414,6 +7415,7 @@ fn a_behind_text_header_banner_is_drawn_on_the_background_layer() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
         // Wider than the 595.28pt page, centred, so it hangs off both edges.
@@ -8033,6 +8035,7 @@ fn test_sheet_line_shape_paints_as_a_stroked_line_in_the_drawing_layer() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         },
         clip_window: None,
@@ -9200,6 +9203,7 @@ fn test_shaped_sheet_text_box_draws_its_outline_and_turns_with_its_text() {
             rotation_deg: Some(30.0),
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
         text_rotation_deg: None,

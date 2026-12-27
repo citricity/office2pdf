@@ -259,7 +259,7 @@ fn drawingml_stroke_value_carries_each_stated_join() {
     );
     assert_eq!(
         with_join(LineJoin::Miter),
-        "(paint: rgb(0, 0, 0), thickness: 1pt, join: \"miter\")"
+        "(paint: rgb(0, 0, 0), thickness: 1pt, join: \"miter\", miter-limit: 10)"
     );
 }
 
@@ -276,7 +276,7 @@ fn drawingml_stroke_value_keeps_the_join_on_a_dashed_outline() {
     };
     assert_eq!(
         drawingml_stroke_value(&side),
-        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (2pt, 1.5pt), join: \"miter\")"
+        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (2pt, 1.5pt), join: \"miter\", miter-limit: 10)"
     );
 }
 
@@ -362,7 +362,7 @@ fn drawingml_stroke_value_keeps_the_cap_on_a_dashed_outline() {
     };
     assert_eq!(
         drawingml_stroke_value(&side),
-        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (1.5pt, 2pt), join: \"miter\", cap: \"round\")"
+        "(paint: rgb(200, 0, 0), thickness: 0.5pt, dash: (1.5pt, 2pt), join: \"miter\", miter-limit: 10, cap: \"round\")"
     );
 }
 

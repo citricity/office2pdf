@@ -187,12 +187,15 @@ fn test_text_box_kern_zero_states_never() {
 }
 
 #[test]
-fn test_text_box_without_kern_leaves_the_decision_unstated() {
-    // Absence is inheritance in DrawingML, so it must stay `None` for the
-    // enclosing list style to answer.
+fn test_text_box_without_kern_takes_that_of_the_list_style() {
+    // Absence is inheritance in DrawingML. This deck states no list style, so
+    // PowerPoint's own answers.
     let runs_xml = r#"<a:r><a:rPr sz="1800"/><a:t>Inheriting</a:t></a:r>"#;
 
-    assert_eq!(run_style_for(runs_xml).pair_kerning, None);
+    assert_eq!(
+        run_style_for(runs_xml).pair_kerning,
+        Some(PairKerning::AtOrAbovePt(12.0))
+    );
 }
 
 #[test]

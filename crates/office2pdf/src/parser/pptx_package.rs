@@ -386,7 +386,7 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
                 &theme.line_styles,
             );
             let picture: Option<(String, String)> =
-                super::charts::chart_area_picture(&chart_xml).map(|rid| (chart_path, rid));
+                super::charts::chart_area_picture(&chart_xml).map(|fill| (chart_path, fill));
             charts.insert(id.clone(), (chart, picture));
         }
     }

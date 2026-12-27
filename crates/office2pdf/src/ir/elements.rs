@@ -2404,6 +2404,9 @@ pub struct PowerPointTextBody {
     pub column_gap_pt: f64,
     /// Which characters stand upright in a turned line.
     pub upright: UprightCharacters,
+    /// A line is as high as its fonts are, as in SmartArt, and not 1.2 times
+    /// their size.
+    pub natural_lines: bool,
     /// The lines of a turned text follow one another from left to right.
     pub lines_from_left: bool,
     pub overflow: TextOverflow,
@@ -3840,6 +3843,9 @@ pub struct Shape {
     /// Outline opacity from the line paint's `<a:alpha>`, independent of the
     /// fill's. `None` keeps the outline opaque.
     pub stroke_opacity: Option<f64>,
+    /// A gradient that paints the outline, over the box round it, line
+    /// included. `stroke` then holds its first colour.
+    pub stroke_gradient: Option<Box<GradientFill>>,
     /// Outer shadow effect.
     pub shadow: Option<Shadow>,
 }

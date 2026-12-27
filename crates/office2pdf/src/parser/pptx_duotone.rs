@@ -1,10 +1,13 @@
-//! Pictures recoloured between two colours (`a:blip/a:duotone`).
+//! Pictures recoloured between two colours (`a:blip/a:duotone`), made
+//! brighter or given contrast (`a:lum`), or cut to black and white
+//! (`a:biLevel`).
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 
 use super::theme::{ColorMapData, ThemeData, parse_color_from_empty, parse_color_from_start};
 use crate::ir::Color;
+use crate::parser::xml_util::get_attr_i64;
 
 /// The colours that take the place of black and white, read to the end of the
 /// `a:duotone` whose start was just read.
@@ -31,13 +34,82 @@ pub(super) fn read_duotone(
     colors.try_into().ok()
 }
 
+/// The brightness Office takes a pixel for: Rec. 709's weights on the stored
+/// channels, 0 to 255.
+fn brightness([red, green, blue, _]: [f64; 4]) -> f64 {
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+fn png(picture: image::RgbaImage) -> Option<Vec<u8>> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(picture)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
+    Some(out.into_inner())
+}
+
+/// `a:lum` and `a:biLevel`, as shares of 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PictureTones {
+    bright: f64,
+    contrast: f64,
+    /// Pixels at least this bright turn white, the others black.
+    threshold: Option<f64>,
+}
+
+impl PictureTones {
+    pub(super) fn read(&mut self, element: &BytesStart<'_>) {
+        let share = |name: &[u8]| {
+            get_attr_i64(element, name).map(|value| (value as f64 / 100_000.0).clamp(-1.0, 1.0))
+        };
+        if element.local_name().as_ref() == b"biLevel" {
+            self.threshold = share(b"thresh");
+        } else {
+            self.bright = share(b"bright").unwrap_or(0.0);
+            self.contrast = share(b"contrast").unwrap_or(0.0);
+        }
+    }
+
+    /// The recoloured bitmap as a PNG, or `None` when there is nothing to do.
+    pub(super) fn apply(self, data: &[u8]) -> Option<Vec<u8>> {
+        if self == Self::default() {
+            return None;
+        }
+        // Read off PowerPoint's own output for twelve pairs: contrast turns
+        // each channel about the middle, and widens the brightness with it.
+        let slope: f64 = if self.contrast > 0.0 {
+            1.0 / (1.0 - self.contrast).max(1e-3)
+        } else {
+            1.0 + self.contrast
+        };
+        let shift: f64 = 127.5 * (1.0 - slope) + 255.0 * self.bright * (1.0 + slope) / 2.0;
+        let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+        for pixel in picture.pixels_mut() {
+            if let Some(threshold) = self.threshold {
+                let white: bool = brightness(pixel.0.map(f64::from)) >= threshold * 255.0;
+                pixel.0[..3].fill(if white { 255 } else { 0 });
+            }
+            if (self.bright, self.contrast) == (0.0, 0.0) {
+                continue;
+            }
+            // PowerPoint leaves the colours scaled by their opacity, so that
+            // see-through edges come out darker.
+            let opacity: f64 = f64::from(pixel.0[3]) / 255.0;
+            for channel in &mut pixel.0[..3] {
+                let toned: f64 = (f64::from(*channel) * slope + shift).clamp(0.0, 255.0);
+                *channel = (toned * opacity).round() as u8;
+            }
+        }
+        png(picture)
+    }
+}
+
 /// Colour a bitmap by its brightness, as a PNG. PowerPoint weighs the stored
 /// channels as Rec. 709 does and mixes the two colours in sRGB.
 pub(super) fn recolor(data: &[u8], [dark, light]: [Color; 2]) -> Option<Vec<u8>> {
     let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
     for pixel in picture.pixels_mut() {
-        let [red, green, blue, _] = pixel.0.map(f64::from);
-        let share: f64 = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0;
+        let share: f64 = brightness(pixel.0.map(f64::from)) / 255.0;
         let mix = |dark: u8, light: u8| {
             (f64::from(dark) + (f64::from(light) - f64::from(dark)) * share).round() as u8
         };
@@ -45,11 +117,7 @@ pub(super) fn recolor(data: &[u8], [dark, light]: [Color; 2]) -> Option<Vec<u8>>
         pixel.0[1] = mix(dark.g, light.g);
         pixel.0[2] = mix(dark.b, light.b);
     }
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(picture)
-        .write_to(&mut out, image::ImageFormat::Png)
-        .ok()?;
-    Some(out.into_inner())
+    png(picture)
 }
 
 #[cfg(test)]
@@ -79,5 +147,87 @@ mod tests {
                 assert!(channel.abs_diff(expected) <= 4, "{pixel:?} {expected}");
             }
         }
+    }
+
+    fn toned(tones: PictureTones, colors: &[[u8; 3]]) -> Vec<[u8; 3]> {
+        let picture = image::RgbImage::from_fn(colors.len() as u32, 1, |x, _| {
+            image::Rgb(colors[x as usize])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let recolored = tones.apply(&out.into_inner()).unwrap();
+        let recolored = image::load_from_memory(&recolored).unwrap().into_rgb8();
+        recolored.pixels().map(|pixel| pixel.0).collect()
+    }
+
+    /// What PowerPoint made of black, 136, white and a red, for each pair of
+    /// brightness and contrast.
+    #[test]
+    fn brightness_and_contrast_are_powerpoints() {
+        let cases: [(f64, f64, [u8; 3]); 9] = [
+            (0.2, 0.0, [51, 187, 255]),
+            (-0.6, 0.0, [0, 0, 101]),
+            (0.0, 0.2, [0, 138, 255]),
+            (0.0, -0.2, [25, 134, 229]),
+            (0.0, 0.7, [0, 155, 255]),
+            (0.0, -0.7, [89, 130, 165]),
+            (0.7, -0.7, [205, 246, 255]),
+            (0.4, 0.4, [50, 255, 255]),
+            (-0.3, -0.4, [0, 71, 142]),
+        ];
+        for (bright, contrast, expected) in cases {
+            let tones = PictureTones {
+                bright,
+                contrast,
+                threshold: None,
+            };
+            let got = toned(tones, &[[0; 3], [136; 3], [255; 3], [255, 0, 0]]);
+            for (got, expected) in got.iter().zip(expected) {
+                assert!(
+                    got[0].abs_diff(expected) <= 1,
+                    "{bright} {contrast} {got:?}"
+                );
+            }
+            assert!(got[3][0].abs_diff(expected[2]) <= 1 && got[3][1].abs_diff(expected[0]) <= 1);
+        }
+    }
+
+    #[test]
+    fn two_levels_split_at_the_threshold() {
+        let tones = PictureTones {
+            threshold: Some(0.75),
+            ..PictureTones::default()
+        };
+        let got = toned(tones, &[[187; 3], [204; 3], [255, 0, 0], [0, 255, 128]]);
+        assert_eq!(got, [[0; 3], [255; 3], [0; 3], [255; 3]]);
+    }
+
+    #[test]
+    fn odd_values_neither_fail_nor_change_an_untouched_picture() {
+        assert_eq!(PictureTones::default().apply(b""), None);
+        let mut tones = PictureTones::default();
+        for (name, value) in [("bright", i64::MAX), ("contrast", i64::MIN)] {
+            let mut element = BytesStart::new("a:lum");
+            element.push_attribute((name, value.to_string().as_str()));
+            tones.read(&element);
+            assert_eq!(tones.apply(b"not a picture"), None);
+            toned(tones, &[[10, 20, 30]]);
+        }
+    }
+
+    /// PowerPoint's picture: 205 where opaque, 78 on average at some 40%.
+    #[test]
+    fn brightness_darkens_see_through_edges() {
+        let picture = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 102]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let tones = PictureTones {
+            bright: 0.7,
+            contrast: -0.7,
+            threshold: None,
+        };
+        let toned = tones.apply(&out.into_inner()).unwrap();
+        let toned = image::load_from_memory(&toned).unwrap().into_rgba8();
+        assert_eq!(toned.get_pixel(0, 0).0, [82, 82, 82, 102]);
     }
 }

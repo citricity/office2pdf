@@ -310,9 +310,15 @@ fn smartart_drawing_cache_preserves_text_body_list_and_run_styles() {
         Some((1.0, Color::new(0x11, 0x22, 0x33)))
     );
 
+    let body = text_box.1.powerpoint.as_deref();
+    assert!(body.is_some_and(|body| body.natural_lines));
     let [Block::List(list)] = text_box.1.content.as_slice() else {
         panic!("the two cache paragraphs must remain a single bulleted list");
     };
+    assert_eq!(
+        list.items[0].content[0].runs[0].style.pair_kerning,
+        Some(crate::ir::PairKerning::AtOrAbovePt(12.0))
+    );
     assert_eq!(list.items.len(), 2);
     assert_eq!(list.items[0].level, 1);
     assert_eq!(list.items[0].content[0].runs[0].text, "First item");
@@ -441,7 +447,7 @@ fn cached_text_the_data_has_lost_is_not_drawn() {
 fn a_diagram_keeps_its_place_in_the_stacking_order() {
     let frame = make_smartart_graphic_frame(0, 0, 3_600_000, 1_800_000, "rId5");
     let below = make_text_box(0, 0, 500_000, 200_000, "Below");
-    let above = make_text_box(0, 0, 500_000, 200_000, "Above");
+    let above = make_text_box(0, 0, 500_000, 200_000, "On top");
     let page = parse_page(&build_test_pptx_with_diagram_parts(
         SLIDE_CX,
         SLIDE_CY,
@@ -456,7 +462,7 @@ fn a_diagram_keeps_its_place_in_the_stacking_order() {
             .position(|element| text_of(element).contains(text))
             .unwrap()
     };
-    assert!(at("Below") < at("Inside") && at("Inside") < at("Above"));
+    assert!(at("Below") < at("Inside") && at("Inside") < at("On top"));
 }
 
 #[test]
@@ -603,4 +609,57 @@ fn text_of_a_drawn_diagram_shape_wraps_in_the_rectangle_saved_for_it() {
         [10.0, 20.0, 50.0, 30.0]
     );
     assert!(!text_box_data(element).no_wrap);
+}
+
+/// The text of a shape with effects, on a curve or before a camera is held one
+/// level down.
+#[test]
+fn all_text_of_a_diagram_has_lines_as_high_as_its_fonts() {
+    const SHADOW: &str = r#"<a:effectLst><a:outerShdw blurRad="38100" dist="25400"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>"#;
+    const CAMERA: &str = r#"<a:scene3d><a:camera prst="isometricLeftDown"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#;
+    const ARCH: &str = r#"<a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp>"#;
+    fn natural(element: &FixedElement) -> Vec<bool> {
+        match &element.kind {
+            FixedElementKind::TextBox(text) if text.content.is_empty() => Vec::new(),
+            FixedElementKind::TextBox(text) => {
+                vec![
+                    text.powerpoint
+                        .as_ref()
+                        .is_some_and(|body| body.natural_lines),
+                ]
+            }
+            FixedElementKind::Projected(projected) => natural(&projected.element),
+            FixedElementKind::Warped(warped) => natural(&warped.element),
+            FixedElementKind::Effected(effected) => {
+                effected.text.iter().flat_map(natural).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+    let mut nested = 0;
+    for (fill, shape, body) in [
+        ("<a:noFill/>", SHADOW, ""),
+        ("<a:noFill/>", CAMERA, ""),
+        ("<a:noFill/>", "", ARCH),
+    ] {
+        let drawing = format!(
+            r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree><dsp:sp><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}{shape}</dsp:spPr><dsp:txBody><a:bodyPr>{body}</a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr sz="1800"/><a:t>Words</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"#
+        );
+        let elements = slides::parse_smartart_drawing(
+            &drawing,
+            &ThemeData::default(),
+            &default_color_map(),
+            &Default::default(),
+            (0.0, 0.0),
+            Default::default(),
+        );
+        nested += usize::from(
+            elements
+                .iter()
+                .all(|element| !matches!(element.kind, FixedElementKind::TextBox(_))),
+        );
+        let lines: Vec<bool> = elements.iter().flat_map(natural).collect();
+        assert_eq!(lines, [true], "{shape}{body}");
+    }
+    assert_eq!(nested, 3);
 }

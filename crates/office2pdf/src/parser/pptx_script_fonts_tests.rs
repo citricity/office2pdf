@@ -153,3 +153,37 @@ fn outside_powerpoint_a_run_stays_whole() {
     };
     assert_eq!(split_by_script(run, &parse_theme_xml(THEME)).len(), 1);
 }
+
+#[test]
+fn underlined_latin_text_names_the_themes_east_asian_font() {
+    let theme = THEME.replace(
+        r#"<a:ea typeface=""/>"#,
+        r#"<a:ea typeface="DejaVu Sans"/>"#,
+    );
+    let theme = ThemeData {
+        script_fonts: Some(parse_theme_script_fonts(&theme)),
+        ..parse_theme_xml(&theme)
+    };
+    let named = |text: &str, underline| {
+        let run = Run {
+            text: text.to_string(),
+            style: TextStyle {
+                font_family: Some("Calibri".to_string()),
+                underline,
+                script_fonts: Some(Box::default()),
+                ..TextStyle::default()
+            },
+            href: None,
+            footnote: None,
+            inline_box: None,
+        };
+        split_by_script(run, &theme)[0]
+            .style
+            .east_asian_font_family
+            .clone()
+    };
+    for text in ["ab", "\u{5D0}\u{5D1}", "\u{2192}"] {
+        assert_eq!(named(text, Some(true)).as_deref(), Some("DejaVu Sans"));
+    }
+    assert_eq!(named("ab", None), None);
+}

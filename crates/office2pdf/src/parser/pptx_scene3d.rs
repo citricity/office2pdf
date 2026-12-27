@@ -684,6 +684,7 @@ fn slide_path(rings: Vec<(Vec<Point>, bool)>) -> Option<FixedElement> {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     })
@@ -738,6 +739,7 @@ pub(super) fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement>
                     rotation_deg: text_box.shape_rotation_deg,
                     opacity: text_box.opacity.take(),
                     stroke_opacity: None,
+                    stroke_gradient: None,
                     shadow: None,
                 }),
             });
@@ -961,6 +963,107 @@ fn emboss(element: &mut FixedElement, relief: &Relief) {
     }
 }
 
+/// Move each closed outline by `by` away from what it encloses, a hole's inwards
+/// and the rest outwards, keeping the corners sharp.
+fn grown_rings(rings: Vec<(Vec<Point>, bool)>, by: f64) -> Vec<(Vec<Point>, bool)> {
+    /// The longest a corner grows, in units of `by`: Office's mitre limit.
+    const MITRE_LIMIT: f64 = 10.0;
+    if by <= 0.0 {
+        return rings;
+    }
+    let grow = |index: usize| -> Vec<Point> {
+        let ring: &[Point] = &rings[index].0;
+        let mut points: Vec<Point> = ring.to_vec();
+        points.dedup_by(|a, b| (a.0 - b.0).hypot(a.1 - b.1) < 1e-6);
+        while points.len() > 1 && {
+            let (first, last) = (points[0], points[points.len() - 1]);
+            (first.0 - last.0).hypot(first.1 - last.1) < 1e-6
+        } {
+            points.pop();
+        }
+        let count: usize = points.len();
+        if count < 3 {
+            return ring.to_vec();
+        }
+        let side: f64 = if clockwise_solid(&rings, index) {
+            by
+        } else {
+            -by
+        };
+        let normal = |at: usize| {
+            let (a, b) = (points[at % count], points[(at + 1) % count]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length: f64 = dx.hypot(dy);
+            (dy / length * side, -dx / length * side)
+        };
+        let mut grown: Vec<Point> = Vec::with_capacity(count);
+        for (at, &(x, y)) in points.iter().enumerate() {
+            let (before, after) = (normal(at + count - 1), normal(at));
+            let along: f64 = 1.0 + (before.0 * after.0 + before.1 * after.1) / (by * by);
+            if along > 2.0 / (MITRE_LIMIT * MITRE_LIMIT) {
+                grown.push((
+                    x + (before.0 + after.0) / along,
+                    y + (before.1 + after.1) / along,
+                ));
+            } else {
+                grown.push((x + before.0, y + before.1));
+                grown.push((x + after.0, y + after.1));
+            }
+        }
+        grown
+    };
+    (0..rings.len())
+        .map(|index| {
+            let closed: bool = rings[index].1;
+            let ring = if closed {
+                grow(index)
+            } else {
+                rings[index].0.clone()
+            };
+            (ring, closed)
+        })
+        .collect()
+}
+
+/// Whether the solid lies to the right of an outline as it runs: a clockwise
+/// one round it, or an anticlockwise hole.
+fn clockwise_solid(rings: &[(Vec<Point>, bool)], index: usize) -> bool {
+    /// Outlines past this many are not searched for holes.
+    const MAX_NESTED: usize = 64;
+    let ring: &[Point] = &rings[index].0;
+    let count: usize = ring.len();
+    let area: f64 = (0..count)
+        .map(|at| {
+            let (a, b) = (ring[at], ring[(at + 1) % count]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    let hole: bool = rings.len() <= MAX_NESTED
+        && rings
+            .iter()
+            .enumerate()
+            .filter(|(other, (around, closed))| {
+                *other != index && *closed && ring.first().is_some_and(|&at| encloses(around, at))
+            })
+            .count()
+            % 2
+            == 1;
+    (area > 0.0) != hole
+}
+
+/// Whether a closed outline goes round a point.
+fn encloses(ring: &[Point], (x, y): Point) -> bool {
+    let count: usize = ring.len();
+    (0..count)
+        .filter(|&at| {
+            let (a, b) = (ring[at], ring[(at + 1) % count]);
+            (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0
+        })
+        .count()
+        % 2
+        == 1
+}
+
 /// The faces an extrusion adds behind the front one, farthest first.
 fn side_faces(
     elements: &[FixedElement],
@@ -1017,21 +1120,19 @@ fn side_faces(
         element.x + element.width / 2.0 - projection.centre.0,
         element.y + element.height / 2.0 - projection.centre.1,
     );
-    // A wire frame runs along the outer edge of the line.
+    // The sides, and a wire frame, start at the outer edge of the line.
     let line: f64 = match &element.kind {
         FixedElementKind::Shape(Shape {
             stroke: Some(line), ..
-        }) if scene.wireframe && line.style != BorderLineStyle::None => line.width,
+        }) if line.style != BorderLineStyle::None => line.width,
         _ => 0.0,
     };
-    let grown = |size: f64| (size + line) / size.max(1e-3);
-    let (across, down) = (grown(element.width), grown(element.height));
-    let rings: Vec<(Vec<Point>, bool)> = rings
+    let rings: Vec<(Vec<Point>, bool)> = grown_rings(rings, line / 2.0)
         .into_iter()
         .map(|(ring, closed)| {
             let ring = ring
                 .into_iter()
-                .map(|(x, y)| (x * across + middle.0, y * down + middle.1))
+                .map(|(x, y)| (x + middle.0, y + middle.1))
                 .collect();
             (ring, closed)
         })
@@ -1045,6 +1146,8 @@ fn side_faces(
         shade: Shade,
         depth: f64,
         edges: usize,
+        /// Seen from inside the solid, whose nearer faces cover it.
+        hidden: bool,
     }
     /// Neighbouring edges this alike in brightness share one face.
     const SHADE_STEP: f64 = 0.03;
@@ -1056,7 +1159,8 @@ fn side_faces(
     };
     let foot: f64 = scene.bevel.map_or(0.0, |bevel| bevel.height);
     let mut faces: Vec<Face> = Vec::new();
-    for (ring, closed) in &rings {
+    for (index, (ring, closed)) in rings.iter().enumerate() {
+        let solid_right: bool = clockwise_solid(&rings, index);
         let count: usize = ring.len();
         let edges: usize = if *closed {
             count
@@ -1100,6 +1204,7 @@ fn side_faces(
                             shade,
                             depth,
                             edges: 1,
+                            hidden: *closed && turned_away == solid_right,
                         },
                         turned_away,
                     ));
@@ -1108,7 +1213,10 @@ fn side_faces(
         }
         faces.extend(open.map(|(face, _)| face));
     }
-    faces.sort_by(|a, b| (a.depth / a.edges as f64).total_cmp(&(b.depth / b.edges as f64)));
+    faces.sort_by(|a, b| {
+        (b.hidden.cmp(&a.hidden))
+            .then((a.depth / a.edges as f64).total_cmp(&(b.depth / b.edges as f64)))
+    });
     faces
         .into_iter()
         .filter_map(|face| {

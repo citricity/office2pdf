@@ -123,3 +123,47 @@ fn a_dense_picture_is_thinned_out_before_it_repeats() {
     let [grey, ..] = filled.get_pixel(50, 50).0;
     assert!((100..156).contains(&grey), "{grey}");
 }
+
+/// `a:fillOverlay blend="mult"` darkens the picture by its gradient's colour.
+#[test]
+fn an_overlay_multiplies_the_picture() {
+    use crate::ir::{Color, GradientFill, GradientStop};
+    let stop = |position: f64, value: u8, alpha: Option<f64>| GradientStop {
+        position,
+        color: Color::new(value, value, value),
+        alpha,
+    };
+    let overlay = |stops: Vec<GradientStop>| GradientFill {
+        stops,
+        ..GradientFill::default()
+    };
+    const WHOLE: [(f64, f64); 2] = [(0.0, 1.0); 2];
+    let picture: Vec<u8> = quarters(None);
+    let size = (200.0, 130.0);
+    let dark = overlay(vec![stop(0.0, 0, None), stop(1.0, 255, None)]);
+    let filled = multiply_picture(&picture, &dark, size, WHOLE).unwrap();
+    let [red, ..] = at(&filled, 2.0, 5.0);
+    assert!(red < 10, "{red}");
+    let [red, green, _] = at(&filled, 198.0, 125.0);
+    assert!(red > 245 && (210..=220).contains(&green), "{red} {green}");
+    // With its left half cropped away, the gradient starts at its middle.
+    let filled = multiply_picture(&picture, &dark, size, [(-1.0, 1.0), (0.0, 1.0)]).unwrap();
+    let [red, ..] = at(&filled, 102.0, 5.0);
+    assert!(red < 10, "{red}");
+    // PowerPoint mixes the overlay's two colours as light, as in any fill.
+    let mixed = GradientFill {
+        eased: true,
+        ..dark.clone()
+    };
+    let filled = multiply_picture(&picture, &mixed, size, WHOLE).unwrap();
+    let [red, ..] = at(&filled, 98.0, 5.0);
+    assert!((180..=190).contains(&red), "{red}");
+    // Half see-through black leaves half.
+    let veil = overlay(vec![stop(0.0, 0, Some(0.5)), stop(1.0, 0, Some(0.5))]);
+    let filled = multiply_picture(&picture, &veil, size, WHOLE).unwrap();
+    assert_eq!(at(&filled, 5.0, 5.0)[0], 128);
+    // Nothing to paint with, or on.
+    assert!(multiply_picture(&picture, &overlay(Vec::new()), size, WHOLE).is_none());
+    assert!(multiply_picture(&picture, &dark, (0.0, 130.0), WHOLE).is_none());
+    assert!(multiply_picture(b"no picture", &dark, size, WHOLE).is_none());
+}

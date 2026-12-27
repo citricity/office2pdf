@@ -231,6 +231,7 @@ impl<'a> PointLabel<'a> {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         };
         let _ = write!(

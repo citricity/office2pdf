@@ -185,79 +185,48 @@ fn linear_to_srgb_channel(linear: f64) -> f64 {
     encoded * 255.0
 }
 
+/// Apply colour transforms one after another, as Office does: a tint before
+/// `lumMod` is not a tint after it. Only the result is rounded to whole
+/// channels, and every step leaves them within their range.
 pub(crate) fn apply_color_transforms(color: Color, transforms: &[ColorTransform]) -> Color {
-    // Native Word and PowerPoint tint operate in linear light. Blending
-    // encoded sRGB bytes makes tints too dark; the rectangle probe covers both
-    // theme and direct colors. Native PowerPoint shade uses this curve (#667).
-    let mut r: f64 = color.r as f64;
-    let mut g: f64 = color.g as f64;
-    let mut b: f64 = color.b as f64;
-
+    let mut rgb: [f64; 3] = [color.r, color.g, color.b].map(f64::from);
     for transform in transforms {
-        match transform {
+        rgb = match *transform {
+            // Tint and shade work in linear light. Blending encoded sRGB bytes
+            // makes tints too dark; the rectangle probe covers both theme and
+            // direct colors, and PowerPoint's shade uses this curve (#667).
             ColorTransform::Tint(t) => {
-                r = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(r) * t);
-                g = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(g) * t);
-                b = linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(b) * t);
+                rgb.map(|c| linear_to_srgb_channel(1.0 - t + srgb_channel_to_linear(c) * t))
             }
             ColorTransform::Shade(s) => {
-                r = linear_to_srgb_channel(srgb_channel_to_linear(r) * s);
-                g = linear_to_srgb_channel(srgb_channel_to_linear(g) * s);
-                b = linear_to_srgb_channel(srgb_channel_to_linear(b) * s);
+                rgb.map(|c| linear_to_srgb_channel(srgb_channel_to_linear(c) * s))
             }
-            _ => {}
+            _ => {
+                let [red, green, blue] = rgb;
+                let (mut hue, mut saturation, mut lightness) =
+                    channels_to_hsl(red / 255.0, green / 255.0, blue / 255.0);
+                match *transform {
+                    ColorTransform::HueOff(value) => hue = (hue + value).rem_euclid(360.0),
+                    // Saturation may pass full: PowerPoint paints #00ADDC with
+                    // `shade` 94% and `satMod` 135% as #00BDFB, clipping the
+                    // channels and not the saturation.
+                    ColorTransform::SatMod(value) => saturation = (saturation * value).max(0.0),
+                    ColorTransform::SatOff(value) => saturation = (saturation + value).max(0.0),
+                    ColorTransform::LumMod(value) => {
+                        lightness = (lightness * value).clamp(0.0, 1.0)
+                    }
+                    ColorTransform::LumOff(value) => {
+                        lightness = (lightness + value).clamp(0.0, 1.0)
+                    }
+                    ColorTransform::Tint(_) | ColorTransform::Shade(_) => {}
+                }
+                hsl_to_channels(hue, saturation, lightness)
+            }
         }
+        .map(|c| c.clamp(0.0, 255.0));
     }
-
-    let tinted = Color::new(
-        r.round().clamp(0.0, 255.0) as u8,
-        g.round().clamp(0.0, 255.0) as u8,
-        b.round().clamp(0.0, 255.0) as u8,
-    );
-
-    // Then apply the hue, saturation, and luminance transforms in HSL space.
-    // Saturation may pass full: PowerPoint paints #00ADDC with `satMod` 135%
-    // and `shade` 94% as #00BDFB, clipping the channels and not the saturation.
-    let has_hsl_transforms: bool = transforms.iter().any(|t| {
-        matches!(
-            t,
-            ColorTransform::HueOff(_)
-                | ColorTransform::SatMod(_)
-                | ColorTransform::SatOff(_)
-                | ColorTransform::LumMod(_)
-                | ColorTransform::LumOff(_)
-        )
-    });
-
-    if !has_hsl_transforms {
-        return tinted;
-    }
-
-    let (mut hue, mut saturation, mut lightness) = rgb_to_hsl(tinted);
-
-    for transform in transforms {
-        match transform {
-            ColorTransform::HueOff(value) => {
-                hue += value;
-            }
-            ColorTransform::SatMod(value) => {
-                saturation = (saturation * value).max(0.0);
-            }
-            ColorTransform::SatOff(value) => {
-                saturation = (saturation + value).max(0.0);
-            }
-            ColorTransform::LumMod(value) => {
-                lightness = (lightness * value).clamp(0.0, 1.0);
-            }
-            ColorTransform::LumOff(value) => {
-                lightness = (lightness + value).clamp(0.0, 1.0);
-            }
-            _ => {}
-        }
-    }
-
-    hue = hue.rem_euclid(360.0);
-    hsl_to_rgb(hue, saturation, lightness)
+    let [red, green, blue] = rgb.map(|c| c.round() as u8);
+    Color::new(red, green, blue)
 }
 
 /// Parse a self-closing color element (no transform children possible).
@@ -314,11 +283,8 @@ pub(crate) fn parse_color_from_start(
     ParsedColor { color, alpha }
 }
 
-fn rgb_to_hsl(color: Color) -> (f64, f64, f64) {
-    let red = color.r as f64 / 255.0;
-    let green = color.g as f64 / 255.0;
-    let blue = color.b as f64 / 255.0;
-
+/// Hue in degrees, saturation and lightness of channels from 0 to 1.
+fn channels_to_hsl(red: f64, green: f64, blue: f64) -> (f64, f64, f64) {
     let max = red.max(green.max(blue));
     let min = red.min(green.min(blue));
     let delta = max - min;
@@ -341,9 +307,15 @@ fn rgb_to_hsl(color: Color) -> (f64, f64, f64) {
 }
 
 fn hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> Color {
+    let [red, green, blue] =
+        hsl_to_channels(hue, saturation, lightness).map(|c| c.clamp(0.0, 255.0).round() as u8);
+    Color::new(red, green, blue)
+}
+
+/// The channels from 0 to 255, out of range where the saturation is.
+fn hsl_to_channels(hue: f64, saturation: f64, lightness: f64) -> [f64; 3] {
     if saturation == 0.0 {
-        let channel = (lightness * 255.0).round() as u8;
-        return Color::new(channel, channel, channel);
+        return [lightness * 255.0; 3];
     }
 
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
@@ -360,9 +332,7 @@ fn hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> Color {
         _ => (chroma, 0.0, secondary),
     };
 
-    let to_u8 = |value: f64| ((value + match_lightness).clamp(0.0, 1.0) * 255.0).round() as u8;
-
-    Color::new(to_u8(red), to_u8(green), to_u8(blue))
+    [red, green, blue].map(|value| (value + match_lightness) * 255.0)
 }
 
 /// Scheme slot names defined by `<a:clrScheme>`.
@@ -488,7 +458,8 @@ pub(crate) fn apply_image_grayscale(data: &[u8]) -> Option<(Vec<u8>, ImageFormat
         let red = f64::from(pixel[0]);
         let green = f64::from(pixel[1]);
         let blue = f64::from(pixel[2]);
-        let luma = (0.299 * red + 0.587 * green + 0.114 * blue).round() as u8;
+        // As PowerPoint weighs the stored channels: pure red becomes 54.
+        let luma = (0.2126 * red + 0.7152 * green + 0.0722 * blue).round() as u8;
         pixel[0] = luma;
         pixel[1] = luma;
         pixel[2] = luma;

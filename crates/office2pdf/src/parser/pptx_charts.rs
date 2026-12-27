@@ -403,8 +403,8 @@ fn end_stops(gradient: &GradientFill) -> Option<ChartAreaGradient> {
     })
 }
 
-/// The relationship id of the picture stretched over the chart area: the
-/// `a:blipFill` of the chart space's own `c:spPr`.
+/// The `a:blipFill` of the chart space's own `c:spPr`, which stretches a picture
+/// over the chart area or repeats it there.
 pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(chart_xml);
     let mut path: Vec<Vec<u8>> = Vec::new();
@@ -419,7 +419,15 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
                         b"blip" => {
                             picture = crate::parser::xml_util::get_attr_str(e, b"r:embed");
                         }
-                        b"stretch" => return picture,
+                        b"stretch" => {
+                            let stretch = "<a:stretch><a:fillRect/></a:stretch>";
+                            return picture.map(|rid| picture_fill(&rid, stretch));
+                        }
+                        b"tile" => {
+                            let written = String::from_utf8_lossy(e.attributes_raw());
+                            let tile: String = format!("<a:tile{written}/>");
+                            return picture.map(|rid| picture_fill(&rid, &tile));
+                        }
                         _ => {}
                     }
                 }
@@ -434,6 +442,14 @@ pub(super) fn chart_area_picture(chart_xml: &str) -> Option<String> {
             _ => {}
         }
     }
+}
+
+fn picture_fill(rid: &str, placement: &str) -> String {
+    let rid: String = rid
+        .chars()
+        .filter(|letter| !matches!(letter, '"' | '<' | '&'))
+        .collect();
+    format!(r#"<a:blipFill><a:blip r:embed="{rid}"/>{placement}</a:blipFill>"#)
 }
 
 /// Whether any text of the chart states a size to kern from: `kern="1200"`,

@@ -771,6 +771,7 @@ fn test_consecutive_floating_shapes_share_one_anchor_line() {
         rotation_deg: None,
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
     };
     let doc = make_doc(vec![make_flow_page(vec![
@@ -824,6 +825,7 @@ fn a_translucent_floating_shape_fill_uses_shape_opacity() {
                 rotation_deg: None,
                 opacity: Some(0.16),
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
             },
             width: 100.0,
@@ -1033,6 +1035,7 @@ fn test_gradient_shape_fill_codegen() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };
@@ -1094,6 +1097,7 @@ fn translucent_gradient_ellipse() -> FixedElement {
             rotation_deg: None,
             opacity: Some(0.5),
             stroke_opacity: Some(0.25),
+            stroke_gradient: None,
             shadow: None,
         }),
     }
@@ -1166,6 +1170,7 @@ fn test_light_upward_diagonal_pattern_fill_codegen() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };
@@ -1217,6 +1222,7 @@ fn test_all_pattern_presets_compile_to_pdf() {
                 rotation_deg: None,
                 opacity: None,
                 stroke_opacity: None,
+                stroke_gradient: None,
                 shadow: None,
             }),
         })
@@ -1250,6 +1256,7 @@ fn test_shape_shadow_codegen() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 4.0,
                 distance: 3.0,
@@ -1298,6 +1305,7 @@ fn test_path_shape_casts_its_outline_as_a_shadow() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 3.0,
@@ -1362,6 +1370,7 @@ fn test_open_subpath_casts_an_offset_copy_of_its_stroke() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 3.0,
@@ -1423,6 +1432,7 @@ fn test_blurred_open_subpath_filters_its_stroke_without_filling_it() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 6.0,
                 distance: 3.0,
@@ -1484,6 +1494,7 @@ fn shadowed_rectangle(
             rotation_deg: None,
             opacity,
             stroke_opacity,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius,
                 distance: 1.8,
@@ -1639,6 +1650,7 @@ fn test_shape_no_shadow_no_extra_output() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: None,
         }),
     };
@@ -1766,6 +1778,7 @@ fn the_same_blurred_shadow_cast_twice_shares_one_asset() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 8.0,
                 distance: 3.0,
@@ -1815,6 +1828,7 @@ fn test_shape_shadow_blur_uses_one_continuous_gaussian_asset() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 8.0,
                 distance: 3.0,
@@ -1947,6 +1961,7 @@ fn test_shadow_silhouette_outsets_by_half_the_outline_width() {
             // below measures; the continuous blur contract is covered by
             // `test_shape_shadow_blur_uses_one_continuous_gaussian_asset`.
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 1.57,
@@ -1999,6 +2014,7 @@ fn test_shadow_silhouette_ignores_outline_when_shape_has_none() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 1.57,
@@ -2048,6 +2064,7 @@ fn banner_shadow_output(stroke: Option<BorderSide>, rounded: bool) -> TypstOutpu
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 40000.0 / 12700.0,
                 distance: 1.57,
@@ -2127,6 +2144,7 @@ fn test_shape_shadow_without_blur_keeps_single_duplicate() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 3.0,
@@ -2203,6 +2221,7 @@ fn triangle_shadow_output(stroke: Option<BorderSide>, blur_radius: f64) -> Typst
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius,
                 distance: 0.0,
@@ -2329,6 +2348,7 @@ fn test_path_shadow_shrinks_a_hole_while_it_grows_the_outline() {
             rotation_deg: None,
             opacity: None,
             stroke_opacity: None,
+            stroke_gradient: None,
             shadow: Some(Shadow {
                 blur_radius: 0.0,
                 distance: 0.0,

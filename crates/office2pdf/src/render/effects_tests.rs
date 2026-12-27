@@ -37,6 +37,7 @@ fn drawn(effects: Effects, rotation_deg: f64) -> Vec<Bounds> {
         rotation_deg: Some(rotation_deg).filter(|turn| *turn != 0.0),
         opacity: None,
         stroke_opacity: None,
+        stroke_gradient: None,
         shadow: None,
     };
     let element = |x, y, kind| FixedElement {
