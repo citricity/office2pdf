@@ -220,6 +220,11 @@ fn handle_convert_inner(
     {
         options.landscape = Some(true);
     }
+    if let Some(disable) = query.get("disable_text_effects")
+        && (disable == "true" || disable == "1")
+    {
+        options.disable_text_effects = true;
+    }
 
     // Convert
     let result =

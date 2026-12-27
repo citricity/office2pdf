@@ -232,3 +232,33 @@ fn test_streaming_keeps_one_page_when_every_page_is_blank() {
     assert!(result.pdf.starts_with(b"%PDF"));
     assert_eq!(result.metrics.expect("metrics").page_count, 1);
 }
+
+/// The warning of text that cannot be seen counts the pages of the PDF, not the
+/// blank ones left out of it.
+#[test]
+fn test_unseen_text_is_named_by_its_page_of_the_pdf() {
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    sheet.get_cell_mut("A1").set_value("Left");
+    sheet.get_cell_mut("AZ1").set_value("Far");
+    let font = sheet.get_style_mut("AZ1").get_font_mut();
+    font.get_color_mut().set_argb("FFFFFFFF");
+    let mut cursor = Cursor::new(Vec::new());
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut cursor).unwrap();
+    let data: Vec<u8> = cursor.into_inner();
+    for streaming in [false, true] {
+        let options = config::ConvertOptions {
+            disable_text_effects: true,
+            skip_empty_pages: true,
+            streaming,
+            ..Default::default()
+        };
+        let result = convert_bytes(&data, config::Format::Xlsx, &options).unwrap();
+        let warnings: Vec<String> = (result.warnings.iter())
+            .map(ToString::to_string)
+            .filter(|warning| warning.contains("cannot be seen"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "streaming {streaming}");
+        assert!(warnings[0].contains("text on page 2 "), "{}", warnings[0]);
+    }
+}

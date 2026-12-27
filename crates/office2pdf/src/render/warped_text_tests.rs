@@ -87,6 +87,81 @@ fn characters_of_several_glyphs_are_read_once() {
     );
 }
 
+/// Where the letters themselves are drawn, an accent is drawn with its own,
+/// also one that is laid out as an item apart, being raised.
+#[test]
+fn accents_are_drawn_with_the_real_letters_on_a_track() {
+    fn glyphs(frame: &Frame) -> Vec<usize> {
+        (frame.items())
+            .flat_map(|(_, item)| match item {
+                FrameItem::Group(group) => glyphs(&group.frame),
+                FrameItem::Text(text) => vec![text.glyphs.len()],
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+    let marker: String = warp_marker(
+        "textArchUp",
+        (200.0, 100.0),
+        &[0.5],
+        &[],
+        Fit::default(),
+        None,
+    );
+    let source: String = format!(
+        "#set text(font: \"Libertinus Serif\", size: 20pt)\n\
+         #box(width: 200pt, height: 100pt, clip: true)[#place(top + left, metadata(\"{marker}\"))\
+         #place(top + left)[T\u{301}q\u{301}y]]"
+    );
+    let world = crate::render::pdf::MinimalWorld::new(&source, &[], &[]);
+    let document = typst::compile::<typst_layout::PagedDocument>(&world)
+        .output
+        .expect("compiles");
+    let mut pages = document.pages().to_vec();
+    let _plain = plain_text::enter(true);
+    warp_marked_text(&mut pages);
+    assert_eq!(glyphs(&pages[0].frame), [2, 2, 1]);
+}
+
+/// A tagged PDF takes a link only between the tags of its element.
+#[test]
+fn a_link_on_a_track_is_in_a_tagged_pdf() {
+    for text in [
+        "#link(\"https://example.com\")[Bent]",
+        "A #link(\"https://example.com\")[Bent] #link(\"https://example.org\")[word]",
+    ] {
+        for plain in [false, true] {
+            let _plain = plain_text::enter(plain);
+            let marker: String = warp_marker(
+                "textArchUp",
+                (200.0, 100.0),
+                &[0.5],
+                &[],
+                Fit::default(),
+                None,
+            );
+            let source: String = format!(
+                "#box(width: 200pt, height: 100pt, clip: true)[\
+                 #place(top + left, metadata(\"{marker}\"))#place(top + left)[{text}]]"
+            );
+            let pdf = crate::render::pdf::compile_to_pdf(&source, &[], None, &[], true, false);
+            let pdf = pdf.unwrap_or_else(|error| panic!("{error}"));
+            assert!(String::from_utf8_lossy(&pdf).contains("https://example.com"));
+        }
+    }
+}
+
+/// Readers tell words by the gap between them against the height of the type.
+#[test]
+fn stretched_letters_keep_their_words_apart() {
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() + (a.1 - b.1).abs() < 1e-9;
+    assert!(near(kept_apart(1.0, 1.2, 0.35), (1.0, 1.2)));
+    assert!(near(kept_apart(1.0, 8.0, 0.26), (1.0, 1.0)));
+    assert!(near(kept_apart(1.8, 8.0, 0.13), (1.8, 1.0)));
+    assert!(near(kept_apart(1.0, 8.0, f64::INFINITY), (1.0, 1.0 / 0.7)));
+    assert!(near(kept_apart(9.0, 1.0, f64::INFINITY), (1.8, 1.0)));
+}
+
 fn line(text: &str, wraps: bool) -> (Option<f64>, Option<f64>) {
     let letters: Vec<Reach> = text
         .chars()

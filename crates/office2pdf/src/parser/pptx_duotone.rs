@@ -70,11 +70,25 @@ impl PictureTones {
         }
     }
 
-    /// The recoloured bitmap as a PNG, or `None` when there is nothing to do.
-    pub(super) fn apply(self, data: &[u8]) -> Option<Vec<u8>> {
-        if self == Self::default() {
-            return None;
+    /// What becomes of one opaque colour.
+    pub(super) fn of_color(self, color: Color) -> Color {
+        let mut channels = [color.r, color.g, color.b].map(f64::from);
+        if let Some(threshold) = self.threshold {
+            let [r, g, b] = channels;
+            channels = [if brightness([r, g, b, 0.0]) >= threshold * 255.0 {
+                255.0
+            } else {
+                0.0
+            }; 3];
         }
+        let (slope, shift) = self.line();
+        let [r, g, b] =
+            channels.map(|channel| (channel * slope + shift).clamp(0.0, 255.0).round() as u8);
+        Color::new(r, g, b)
+    }
+
+    /// How steeply a channel rises, and where it starts.
+    fn line(self) -> (f64, f64) {
         // Read off PowerPoint's own output for twelve pairs: contrast turns
         // each channel about the middle, and widens the brightness with it.
         let slope: f64 = if self.contrast > 0.0 {
@@ -83,6 +97,15 @@ impl PictureTones {
             1.0 + self.contrast
         };
         let shift: f64 = 127.5 * (1.0 - slope) + 255.0 * self.bright * (1.0 + slope) / 2.0;
+        (slope, shift)
+    }
+
+    /// The recoloured bitmap as a PNG, or `None` when there is nothing to do.
+    pub(super) fn apply(self, data: &[u8]) -> Option<Vec<u8>> {
+        if self == Self::default() {
+            return None;
+        }
+        let (slope, shift) = self.line();
         let mut picture = crate::render::load_picture(data)?.into_rgba8();
         for pixel in picture.pixels_mut() {
             if let Some(threshold) = self.threshold {
@@ -106,7 +129,7 @@ impl PictureTones {
 
 /// What a duotone makes of one colour: PowerPoint weighs the stored channels as
 /// Rec. 709 does and mixes the two colours in sRGB.
-fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
+pub(super) fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
     let share: f64 = brightness([color.r, color.g, color.b, 0].map(f64::from)) / 255.0;
     let mix = |dark: u8, light: u8| {
         (f64::from(dark) + (f64::from(light) - f64::from(dark)) * share).round() as u8
@@ -127,11 +150,6 @@ pub(super) fn recolor(data: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
         pixel.0[..3].copy_from_slice(&[color.r, color.g, color.b]);
     }
     png(picture)
-}
-
-/// Colour a converted metafile likewise.
-pub(super) fn recolor_metafile(svg: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
-    crate::parser::metafile::map_colors(svg, |color| duotone(color, colors))
 }
 
 #[cfg(test)]

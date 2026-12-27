@@ -1,4 +1,4 @@
-use crate::parser::xml_util::{OOXML_XML_VERSION, OpenGroups};
+use crate::parser::xml_util::{OOXML_XML_VERSION, OpenGroups, get_attr_str};
 use quick_xml::Reader;
 /// SmartArt diagram parser for PPTX files.
 ///
@@ -36,7 +36,7 @@ pub(crate) fn parse_smartart_data_xml(xml: &str) -> Vec<SmartArtNode> {
             "doc" => {
                 doc_id = Some(pt.model_id.clone());
             }
-            "node" if !pt.text.is_empty() => {
+            "node" | "asst" if !pt.text.is_empty() => {
                 node_texts.insert(pt.model_id.clone(), pt.text.clone());
                 node_order.push(pt.model_id.clone());
             }
@@ -121,14 +121,11 @@ fn parse_points_and_connections(xml: &str) -> (Vec<RawPoint>, Vec<(String, Strin
                         pt_model_id.clear();
                         pt_type = String::from("node");
 
-                        for attr in e.attributes().flatten() {
-                            if let Ok(v) = attr.normalized_value(OOXML_XML_VERSION) {
-                                match attr.key.local_name().as_ref() {
-                                    b"type" => pt_type = v.to_string(),
-                                    b"modelId" => pt_model_id = v.to_string(),
-                                    _ => {}
-                                }
-                            }
+                        if let Some(id) = get_attr_str(e, b"modelId") {
+                            pt_model_id = id;
+                        }
+                        if let Some(kind) = get_attr_str(e, b"type") {
+                            pt_type = kind;
                         }
                     }
                     b"pt" if in_pt => {
@@ -137,7 +134,7 @@ fn parse_points_and_connections(xml: &str) -> (Vec<RawPoint>, Vec<(String, Strin
                     b"t" if in_a_r => {
                         in_a_t = true;
                     }
-                    b"r" if in_t_block => {
+                    b"r" | b"fld" if in_t_block => {
                         in_a_r = true;
                     }
                     b"t" if in_pt && !in_t_block => {
@@ -148,9 +145,20 @@ fn parse_points_and_connections(xml: &str) -> (Vec<RawPoint>, Vec<(String, Strin
             }
             Ok(Event::Empty(ref e)) => {
                 let local = e.local_name();
+                if local.as_ref() == b"br" && in_t_block {
+                    current_text.push(' ');
+                }
+                if local.as_ref() == b"pt" && !in_pt {
+                    // The document's own point may hold nothing.
+                    points.push(RawPoint {
+                        model_id: get_attr_str(e, b"modelId").unwrap_or_default(),
+                        pt_type: get_attr_str(e, b"type").unwrap_or_else(|| "node".to_string()),
+                        text: String::new(),
+                    });
+                }
                 if local.as_ref() == b"cxn" {
                     // <dgm:cxn modelId="N" type="parOf" srcId="S" destId="D"/>
-                    let mut cxn_type = String::new();
+                    let mut cxn_type = String::from("parOf");
                     let mut src_id = String::new();
                     let mut dest_id = String::new();
                     for attr in e.attributes().flatten() {
@@ -173,6 +181,11 @@ fn parse_points_and_connections(xml: &str) -> (Vec<RawPoint>, Vec<(String, Strin
                     current_text.push_str(&text);
                 }
             }
+            Ok(Event::GeneralRef(ref reference)) if in_a_t => {
+                if let Some(text) = super::xml_util::decode_general_ref(reference) {
+                    current_text.push_str(&text);
+                }
+            }
             Ok(Event::End(ref e)) => {
                 let local = e.local_name();
                 match local.as_ref() {
@@ -192,9 +205,11 @@ fn parse_points_and_connections(xml: &str) -> (Vec<RawPoint>, Vec<(String, Strin
                     b"t" if in_a_r => {
                         in_a_t = false;
                     }
-                    b"r" if in_t_block => {
+                    b"r" | b"fld" if in_t_block => {
                         in_a_r = false;
                     }
+                    b"br" if in_t_block => current_text.push(' '),
+                    b"p" if in_t_block => current_text.push('\n'),
                     b"t" if in_pt && !in_a_r => {
                         in_t_block = false;
                     }

@@ -83,6 +83,8 @@ include_hidden_slides: boolean,
  * Charts print the names of their categories whole, not cut short with an
  * ellipsis, and every entry of their legends, though these may then
  * overlap other parts of the chart.
+ * The items of a SmartArt diagram that its layout does not show, such as
+ * all but the first of some, are listed under or beside the diagram.
  * Defaults to `false`: PowerPoint leaves them out of its PDF export.
  */
 include_hidden_objects: boolean, 
@@ -100,6 +102,33 @@ shrink_overflowing_text: boolean,
  * still be searched and copied.
  */
 straighten_wordart: boolean, 
+/**
+ * Print text without its effects, for a PDF whose text is to be searched
+ * and redacted. Shadows, glows, soft edges, reflections, bevels and depth
+ * are pictures in the shape of the words: a search does not find them,
+ * and a box over the real letters may leave them readable. With this
+ * option none is drawn of any text, nor are the outlines of bent WordArt:
+ * its letters stand along the curve as real text, or are stretched to its
+ * box as far as its words can still be told apart by programs that read
+ * the PDF. A soft edge of a whole group goes too if the group holds text.
+ * Text that nobody could see without its effects, such as hollow WordArt,
+ * prints in the colour of its outline or effect.
+ *
+ * A [`crate::error::ConvertWarning`] names the pages where some text still
+ * cannot be seen, or not all of it: transparent, covered by something
+ * drawn over it, or hard to tell from the colour behind it. It is a search
+ * for such text by samples, not a proof that there is none.
+ *
+ * Not covered: words that are part of a picture, with that picture's
+ * shadow and other effects, and text that a 3-D camera shows from behind
+ * or as a wireframe, which is not printed with or without this option.
+ * Effects of filled shapes and of pictures stay.
+ *
+ * DOCX and XLSX files print no text effects in the first place, but the
+ * warnings are given for them too. Defaults to `false`: PowerPoint exports
+ * the effects.
+ */
+disable_text_effects: boolean, 
 /**
  * Print the glows and soft shadows of a PPTX in the colours the file
  * states. Defaults to `false`: PowerPoint for Windows writes them to its

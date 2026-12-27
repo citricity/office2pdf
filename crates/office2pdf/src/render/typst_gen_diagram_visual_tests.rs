@@ -922,6 +922,37 @@ fn test_smartart_codegen_special_chars() {
     );
 }
 
+/// The plain list of a diagram stands in for shapes that could not be placed,
+/// so none of it may run off the slide.
+#[test]
+fn a_long_plain_list_of_a_diagram_stays_in_its_frame() {
+    for count in [1_usize, 12, 60, 600] {
+        let items = (0..count)
+            .map(|index| sa_node(&format!("Name{index}"), index % 40))
+            .collect();
+        let doc = make_doc(vec![make_fixed_page(
+            400.0,
+            300.0,
+            vec![FixedElement {
+                x: 50.0,
+                y: 40.0,
+                width: 300.0,
+                height: 200.0,
+                kind: FixedElementKind::SmartArt(SmartArt { items }),
+            }],
+        )]);
+        let pdf = crate::render_document(&doc).unwrap();
+        let glyphs = super::super::pptx_text_layout::tests::glyph_positions(&pdf);
+        assert!(glyphs.len() >= count * 5, "{count}: {}", glyphs.len());
+        for (x, y) in glyphs {
+            assert!(
+                (50.0..=350.0).contains(&x) && (40.0..=240.5).contains(&y),
+                "{count}: {x} {y}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_codegen_chart_line_plot() {
     let doc = make_doc(vec![make_flow_page(vec![Block::Chart(Box::new(Chart {

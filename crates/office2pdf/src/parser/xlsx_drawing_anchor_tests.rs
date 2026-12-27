@@ -1947,3 +1947,28 @@ fn a_windows_drawing_ending_past_its_cell_reaches_the_next() {
     };
     assert!(close(height(15.0), height(60.0)));
 }
+
+/// Rust reads "NaN" and "1e999" as numbers, and a side of no size loses the
+/// whole workbook.
+#[test]
+fn an_adjustment_that_is_no_number_leaves_the_shape_as_it_is() {
+    for preset in ["roundRect", "downArrow", "chevron"] {
+        for value in ["NaN", "inf", "1e999"] {
+            let shape = turned_shape((1, 1), (9, 4), 0)
+                .replace("downArrow", preset)
+                .replace(
+                    "<a:avLst/>",
+                    &format!(r#"<a:avLst><a:gd name="adj" fmla="val {value}"/></a:avLst>"#),
+                );
+            let data = with_drawing(
+                &workbook(|sheet| {
+                    sheet.get_cell_mut("A1").set_value("Data");
+                }),
+                &shape,
+            );
+            let options = crate::config::ConvertOptions::default();
+            let made = crate::convert_bytes(&data, crate::config::Format::Xlsx, &options);
+            assert!(made.is_ok(), "{preset} {value}: {:?}", made.err());
+        }
+    }
+}

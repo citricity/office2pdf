@@ -340,6 +340,130 @@ fn hue_and_saturation_offsets_use_drawingml_units() {
     assert_eq!(parsed.color, Some(Color::new(64, 191, 64)));
 }
 
+/// The colours PowerPoint for Windows printed.
+#[test]
+fn every_transform_gives_powerpoints_colour() {
+    let printed = [
+        // A grey keeps no hue for the saturation after it, in Word and Excel
+        // neither: SmartArt that goes from one accent to another starts so.
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="2710599"/><a:satOff val="100000"/><a:lumOff val="-14706"/>"#,
+            "B43500",
+        ),
+        (
+            "A5A5A5",
+            r#"<a:hueOff val="1355300"/><a:satOff val="50000"/><a:lumOff val="-7353"/>"#,
+            "AD6300",
+        ),
+        (
+            "808080",
+            r#"<a:hue val="7200000"/><a:sat val="50000"/>"#,
+            "BF4000",
+        ),
+        (
+            "808080",
+            r#"<a:sat val="50000"/><a:hue val="7200000"/>"#,
+            "00BF00",
+        ),
+        (
+            "4472C4",
+            r#"<a:satOff val="100000"/><a:satOff val="-50000"/>"#,
+            "4067BF",
+        ),
+        ("0E5580", r#"<a:hueMod val="50000"/>"#, "30800D"),
+        ("0E5580", r#"<a:hueMod val="90000"/>"#, "0D7B80"),
+        ("0E5580", r#"<a:hueMod val="124000"/>"#, "220D80"),
+        ("0E5580", r#"<a:hueMod val="150000"/>"#, "800D79"),
+        ("0E5580", r#"<a:hueMod val="200000"/>"#, "80630D"),
+        ("0E5580", r#"<a:hueMod val="300000"/>"#, "1D0D80"),
+        ("0E5580", r#"<a:hueMod val="370000"/>"#, "80460D"),
+        ("0E5580", r#"<a:hue val="0"/>"#, "800D0D"),
+        ("0E5580", r#"<a:hue val="7200000"/>"#, "0D800D"),
+        ("0E5580", r#"<a:hue val="21000000"/>"#, "800D20"),
+        ("0E5580", r#"<a:hueOff val="6000000"/>"#, "800D7A"),
+        ("0E5580", r#"<a:hueOff val="-6000000"/>"#, "2E800D"),
+        ("0E5580", r#"<a:hueOff val="18000000"/>"#, "0D8039"),
+        ("0E5580", r#"<a:sat val="50000"/>"#, "22506A"),
+        ("808080", r#"<a:sat val="50000"/>"#, "BE4000"),
+        ("0E5580", r#"<a:lum val="50000"/>"#, "1899E6"),
+        ("0E5580", r#"<a:satOff val="30000"/>"#, "005A94"),
+        ("808080", r#"<a:satOff val="30000"/>"#, "A65A00"),
+        ("0E5580", r#"<a:satOff val="-30000"/>"#, "22506B"),
+        ("808080", r#"<a:satOff val="-30000"/>"#, "5AA6FF"),
+        ("0E5580", "<a:comp/>", "80390D"),
+        ("0E5580", "<a:inv/>", "FFF5E4"),
+        ("808080", "<a:inv/>", "E4E5E4"),
+        ("0E5580", "<a:gray/>", "484848"),
+        ("0E5580", "<a:gamma/>", "429CBB"),
+        ("0E5580", "<a:invGamma/>", "001737"),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:shade val="46275"/><a:invGamma/>"#,
+            "05273A",
+        ),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:tint val="50000"/><a:invGamma/>"#,
+            "85AABE",
+        ),
+        (
+            "0E5580",
+            r#"<a:gamma/><a:tint val="0"/><a:invGamma/>"#,
+            "FFFFFF",
+        ),
+        (
+            "0E5580",
+            r#"<a:shade val="62000"/><a:hueMod val="108000"/><a:satMod val="164000"/><a:lumMod val="69000"/>"#,
+            "00175B",
+        ),
+        (
+            "0E5580",
+            r#"<a:tint val="96000"/><a:hueMod val="90000"/><a:satMod val="130000"/><a:lumMod val="134000"/>"#,
+            "44B3C2",
+        ),
+        ("0E5580", r#"<a:red val="40000"/>"#, "AA5480"),
+        ("0E5580", r#"<a:redMod val="50000"/>"#, "075480"),
+        ("0E5580", r#"<a:redOff val="30000"/>"#, "955480"),
+        ("0E5580", r#"<a:green val="40000"/>"#, "0DAA80"),
+        ("0E5580", r#"<a:greenMod val="50000"/>"#, "0D3B80"),
+        ("0E5580", r#"<a:blueOff val="30000"/>"#, "0D54BD"),
+        ("0E5580", r#"<a:blueMod val="50000"/>"#, "0D545C"),
+        (
+            "0E5580",
+            r#"<a:tint val="45000"/><a:satMod val="200000"/>"#,
+            "BCC8DA",
+        ),
+        ("0E5580", r#"<a:lumMod val="300000"/>"#, "B3DDF7"),
+    ];
+    for (color, transforms, expected) in printed {
+        let xml = format!(r#"<a:srgbClr val="{color}">{transforms}</a:srgbClr>"#);
+        let (colors, aliases) = scheme_with(&[], &[]);
+        let ours = parse_first_color(&xml, &colors, &aliases).color.unwrap();
+        let expected = parse_hex_color(expected).unwrap();
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+        assert!(
+            near(ours.r, expected.r) && near(ours.g, expected.g) && near(ours.b, expected.b),
+            "{xml}: {ours:?}, not {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn opacity_is_set_scaled_and_shifted_in_turn() {
+    let alpha = |transforms: &str| {
+        let (colors, aliases) = scheme_with(&[], &[]);
+        let xml = format!(r#"<a:srgbClr val="4472C4">{transforms}</a:srgbClr>"#);
+        parse_first_color(&xml, &colors, &aliases).alpha
+    };
+    assert_eq!(alpha(r#"<a:alphaMod val="50000"/>"#), Some(0.5));
+    assert_eq!(alpha(r#"<a:alphaOff val="-25000"/>"#), Some(0.75));
+    let both = r#"<a:alpha val="50000"/><a:alphaMod val="50000"/>"#;
+    assert_eq!(alpha(both), Some(0.25));
+    assert_eq!(alpha(r#"<a:alphaMod val="900000"/>"#), Some(1.0));
+    assert_eq!(alpha("<a:alphaMod/><a:alphaOff/>"), None);
+}
+
 #[test]
 fn no_transforms_is_identity() {
     let color = Color::new(12, 34, 56);

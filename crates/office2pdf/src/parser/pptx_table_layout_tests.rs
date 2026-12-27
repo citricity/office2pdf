@@ -111,7 +111,7 @@ fn a_builtin_style_is_known_without_its_definition() {
 }
 
 #[test]
-fn a_shared_line_needs_both_cells_and_is_the_first_ones() {
+fn a_shared_line_is_the_first_cells() {
     let right = |points| format!("<a:tcPr>{}</a:tcPr>", stated_line("lnR", points, "FF0000"));
     let left = |points| format!("<a:tcPr>{}</a:tcPr>", stated_line("lnL", points, "0000FF"));
     let inner = |first: &str, second: &str| {
@@ -126,7 +126,7 @@ fn a_shared_line_needs_both_cells_and_is_the_first_ones() {
             .map(|line| line.4)
     };
     assert_eq!(inner(&right(6.0), &left(2.0)), Some(6.0));
-    assert_eq!(inner(&right(6.0), "<a:tcPr/>"), Some(1.0));
+    assert_eq!(inner(&right(6.0), "<a:tcPr/>"), Some(6.0));
     assert_eq!(inner("<a:tcPr/>", &left(2.0)), Some(1.0));
     let hidden = "<a:tcPr><a:lnR><a:noFill/></a:lnR></a:tcPr>";
     assert_eq!(inner(hidden, &left(2.0)), None);

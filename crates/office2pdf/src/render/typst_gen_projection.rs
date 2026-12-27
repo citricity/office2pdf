@@ -8,6 +8,7 @@ use crate::ir::{
     EffectedElement, ProjectedElement, ProjectionPivot, UprightCharacters, WarpedText,
 };
 use crate::render::effects::{EFFECTS_MARKER, EFFECTS_TEXT_MARKER, ShapeEffects};
+use crate::render::plain_text;
 use crate::render::warp_outline::{is_known_warp, runs_along_tracks};
 use crate::render::warped_text::{Fit, warp_marker};
 
@@ -226,8 +227,22 @@ pub(super) fn write_effected(
             );
         }
         for element in elements {
+            // The text of a group is told from its shapes to be left out of
+            // the group's effects.
+            let is_marked: bool =
+                !is_text && plain_text::is_on() && crate::parser::pptx::is_text(&element.kind);
+            if is_marked {
+                open(out);
+                let _ = write!(
+                    out,
+                    "#place(top + left, metadata(\"{EFFECTS_TEXT_MARKER}\"))"
+                );
+            }
             // Off the slide's own bottom edge nothing is cut short here.
             generate_fixed_element(out, element, UNWRAPPED_WIDTH_PT, ctx)?;
+            if is_marked {
+                out.push_str("])\n");
+            }
         }
         out.push_str("])\n");
     }

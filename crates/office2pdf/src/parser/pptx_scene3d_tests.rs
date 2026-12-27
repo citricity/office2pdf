@@ -350,7 +350,9 @@ fn line(text: &str, alignment: Option<Alignment>) -> FixedElement {
 
 fn letters(xml: &str) -> Option<Relief> {
     let element: FixedElement = line("Solid", None);
-    let shown = show_text_scene(vec![element], &scene(xml)).remove(0);
+    let shown = show_text_scene(vec![element], &scene(xml), false)
+        .elements
+        .remove(0);
     let element = match shown.kind {
         FixedElementKind::Projected(projected) => projected.element,
         kind => FixedElement { kind, ..shown },

@@ -287,3 +287,18 @@ fn test_scan_smartart_refs_multiple() {
     assert_eq!(refs[1].data_rid, "rId20");
     assert_eq!(refs[1].x, 500);
 }
+
+/// A plain list holds every person, each paragraph on a line of its own.
+#[test]
+fn assistants_entities_and_paragraphs_are_kept() {
+    let xml = r#"<dgm:dataModel xmlns:dgm="d" xmlns:a="a"><dgm:ptLst>
+        <dgm:pt modelId="0" type="doc"/>
+        <dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>Smith &amp; Sons</a:t></a:r></a:p>
+          <a:p><a:r><a:t>Second</a:t></a:r><a:br/><a:fld><a:t>line</a:t></a:fld></a:p></dgm:t></dgm:pt>
+        <dgm:pt modelId="2" type="asst"><dgm:t><a:p><a:r><a:t>Helper</a:t></a:r></a:p></dgm:t></dgm:pt>
+        </dgm:ptLst><dgm:cxnLst><dgm:cxn srcId="0" destId="1"/><dgm:cxn srcId="1" destId="2"/>
+        </dgm:cxnLst></dgm:dataModel>"#;
+    let items = parse_smartart_data_xml(xml);
+    assert_eq!(texts(&items), ["Smith & Sons\nSecond line", "Helper"]);
+    assert_eq!(items[1].depth, 1);
+}

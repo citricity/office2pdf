@@ -9,6 +9,7 @@
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use super::effects::wrap_in_effects;
 use super::lighting::{Rows, lighting, material, turn_rows};
 use super::*;
 use crate::ir::{
@@ -419,7 +420,12 @@ impl Scene3d {
 
     /// The form a picture is shown in: its front is lit even where it is flat.
     pub(super) fn picture_relief(&self) -> Option<Relief> {
-        if self.wireframe || !self.faces_viewer() {
+        self.front_relief().filter(|_| self.faces_viewer())
+    }
+
+    /// The same of the front alone, wherever the camera stands.
+    pub(super) fn front_relief(&self) -> Option<Relief> {
+        if self.wireframe {
             return None;
         }
         Some(Relief {
@@ -820,6 +826,92 @@ pub(super) fn split_text_boxes(elements: Vec<FixedElement>) -> Vec<FixedElement>
     split
 }
 
+/// A shape as its scene shows it.
+pub(super) struct ShownShape {
+    pub(super) elements: Vec<FixedElement>,
+    /// Whether PowerPoint shows none of its text.
+    pub(super) has_hidden_text: bool,
+}
+
+/// [`show_scene`] for a shape, filled or not, that may hold text the camera
+/// does not see: it is left out, or drawn flat if it `keeps_hidden`.
+pub(super) fn show_shape_scene(
+    elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    frame: SceneFrame,
+    is_filled: bool,
+    keeps_hidden: bool,
+) -> ShownShape {
+    if !hides_text(scene, &frame, is_filled) {
+        return ShownShape {
+            elements: show_scene(elements, scene, frame),
+            has_hidden_text: false,
+        };
+    }
+    hide_text(elements, keeps_hidden, |body| {
+        show_scene(body, scene, frame)
+    })
+}
+
+/// A shape without its text, or with it as it was if that is kept.
+fn hide_text(
+    elements: Vec<FixedElement>,
+    keeps_hidden: bool,
+    show: impl FnOnce(Vec<FixedElement>) -> Vec<FixedElement>,
+) -> ShownShape {
+    let is_text = |element: &FixedElement| match &element.kind {
+        FixedElementKind::TextBox(text_box) => !text_box.content.is_empty(),
+        FixedElementKind::Warped(_) => true,
+        _ => false,
+    };
+    let (text, body): (Vec<_>, Vec<_>) =
+        (split_text_boxes(elements).into_iter()).partition(is_text);
+    let mut elements: Vec<FixedElement> = show(body);
+    let has_text: bool = text.iter().any(has_words);
+    if keeps_hidden {
+        elements.extend(text);
+    }
+    ShownShape {
+        elements,
+        has_hidden_text: has_text && !keeps_hidden,
+    }
+}
+
+/// Whether what a camera makes of a plane has no width left to see.
+fn is_edge_on([xx, xy, yx, yy]: [f64; 4]) -> bool {
+    const LEAST_AREA: f64 = 1e-3;
+    let area: f64 = (xx * yy - xy * yx).abs();
+    area.is_nan() || area <= LEAST_AREA
+}
+
+fn has_words(element: &FixedElement) -> bool {
+    match &element.kind {
+        FixedElementKind::TextBox(text_box) => text_box.content.iter().any(|block| match block {
+            Block::Paragraph(paragraph) => {
+                (paragraph.runs.iter()).any(|run| !run.text.trim().is_empty())
+            }
+            _ => true,
+        }),
+        FixedElementKind::Warped(warped) => has_words(&warped.element),
+        _ => false,
+    }
+}
+
+/// Whether the camera sees nothing of the text on a shape's front: a wire
+/// frame has none, from the side it has no width, and from behind a filled
+/// solid stands before it. Through a flat shape PowerPoint shows it mirrored.
+fn hides_text(scene: &Scene3d, frame: &SceneFrame, is_filled: bool) -> bool {
+    if scene.wireframe {
+        return true;
+    }
+    if scene.faces_viewer() {
+        return false;
+    }
+    let projection = Projection::new(scene, frame);
+    let is_solid: bool = is_filled && (scene.depth > 0.0 || scene.bevel.is_some());
+    is_edge_on(projection.slope((0.0, 0.0))) || is_solid && projection.rows[2][2] < 0.0
+}
+
 /// Draw a shape's finished elements as its scene shows them.
 ///
 /// The elements are the shape's without its `a:xfrm/@rot`, which `frame`
@@ -829,6 +921,17 @@ pub(super) fn show_scene(
     elements: Vec<FixedElement>,
     scene: &Scene3d,
     frame: SceneFrame,
+) -> Vec<FixedElement> {
+    show_scene_with_front(elements, scene, frame, Effects::default())
+}
+
+/// The same of a picture, whose front carries effects of its own that the
+/// camera turns with it.
+pub(super) fn show_scene_with_front(
+    elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    frame: SceneFrame,
+    front: Effects,
 ) -> Vec<FixedElement> {
     let numbers: [f64; 5] = [
         frame.x,
@@ -888,6 +991,8 @@ pub(super) fn show_scene(
         shown.extend(elements);
         return shown;
     }
+    let place = (frame.x, frame.y, frame.width, frame.height);
+    let elements = wrap_in_effects(elements, front, place, 0.0, true);
     // The outline lies at the foot of a bevel.
     let foot: f64 = scene.bevel.map_or(0.0, |bevel| bevel.height);
     let depth: f64 = if seen_from_behind {
@@ -927,8 +1032,6 @@ pub(super) fn show_scene(
                     shown.push(path);
                 }
             }
-            // The text is on the front, which is now turned away.
-            FixedElementKind::TextBox(_) if seen_from_behind => {}
             _ => {
                 // Straight lines bend in perspective where text cannot, so it
                 // is shown as its own middle is.
@@ -1004,7 +1107,13 @@ fn text_middle(element: &FixedElement) -> f64 {
 
 /// Turn a text body by the camera of its own `a:bodyPr/a:scene3d`, which
 /// looks at the block of text rather than at the shape's box.
-pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> Vec<FixedElement> {
+/// From the side none of it is seen: it is left out, or drawn flat if the
+/// caller `keeps_hidden`.
+pub(super) fn show_text_scene(
+    elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    keeps_hidden: bool,
+) -> ShownShape {
     let frame = SceneFrame {
         x: 0.0,
         y: 0.0,
@@ -1015,8 +1124,22 @@ pub(super) fn show_text_scene(elements: Vec<FixedElement>, scene: &Scene3d) -> V
     };
     let projection = Projection::new(scene, &frame);
     let matrix: [f64; 4] = projection.slope((0.0, 0.0));
-    let mut elements: Vec<FixedElement> = elements;
-    if let Some(relief) = scene.text_relief(&projection, matrix) {
+    if is_edge_on(matrix) {
+        return hide_text(elements, keeps_hidden, |body| body);
+    }
+    ShownShape {
+        elements: turn_text_scene(elements, scene, &projection, matrix),
+        has_hidden_text: false,
+    }
+}
+
+fn turn_text_scene(
+    mut elements: Vec<FixedElement>,
+    scene: &Scene3d,
+    projection: &Projection,
+    matrix: [f64; 4],
+) -> Vec<FixedElement> {
+    if let Some(relief) = scene.text_relief(projection, matrix) {
         for element in &mut elements {
             emboss(element, &relief);
         }

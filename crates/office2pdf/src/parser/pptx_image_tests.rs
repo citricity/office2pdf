@@ -615,8 +615,8 @@ fn cameo_svg_cover_crops_before_applying_its_custom_geometry() {
         "the SVG viewport should adopt the cropped aspect ratio: {svg}"
     );
     assert!(
-        svg.contains("M 135 20 L 185 20 L 185 120 L 135 120 Z"),
-        "the custom picture clip should span the cropped viewBox, not be cropped with the artwork: {svg}"
+        svg.contains("M 0 0 L 50 0 L 50 100 L 0 100 Z"),
+        "the custom picture clip should span the cropped picture, not be cropped with the artwork: {svg}"
     );
 }
 
@@ -650,6 +650,131 @@ fn an_ordinary_svg_keeps_drawingml_stretch_semantics() {
     let svg = parse_svg_picture(pic, SVG);
 
     assert_eq!(svg, SVG, "ordinary a:stretch remains a non-uniform stretch");
+}
+
+/// The picture of `SVG_HOUSE` in a frame twice as wide as high.
+fn svg_house(blip: &str, preset: &str) -> String {
+    const SVG_HOUSE: &str = r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#1F77B4"/></svg>"##;
+    let fill =
+        format!(r#"<a:blip r:embed="rId3">{blip}</a:blip><a:stretch><a:fillRect/></a:stretch>"#);
+    let pic = make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill).replace(
+        "</a:xfrm>",
+        &format!(r#"</a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom>"#),
+    );
+    parse_svg_picture(pic, SVG_HOUSE)
+}
+
+#[test]
+fn an_svg_takes_the_brightness_and_transparency_of_its_blip() {
+    let bright = svg_house(r#"<a:lum bright="40000"/>"#, "rect");
+    assert!(!bright.contains("#1F77B4"), "{bright}");
+    let faint = svg_house(r#"<a:alphaModFix amt="30000"/>"#, "rect");
+    assert!(faint.contains("opacity:0.3"), "{faint}");
+}
+
+/// Each effect works on what the one before has made.
+#[test]
+fn an_svg_takes_all_the_effects_of_its_blip() {
+    let two = r#"<a:duotone><a:srgbClr val="000000"/><a:srgbClr val="800000"/></a:duotone>"#;
+    let tone = svg_house(&format!(r#"{two}<a:lum bright="100000"/>"#), "rect");
+    assert!(tone.contains(r##"height="10" fill="#ffffff""##), "{tone}");
+    let change = r#"<a:clrChange><a:clrFrom><a:srgbClr val="1F77B4"/></a:clrFrom><a:clrTo><a:srgbClr val="FFFFFF"/></a:clrTo></a:clrChange>"#;
+    let both = svg_house(&format!("{change}{two}"), "rect");
+    assert!(both.contains(r##"height="10" fill="#800000""##), "{both}");
+}
+
+/// A mask shows by its colours, so a picture with one is not rewritten: the
+/// bitmap beside it takes the colours, unless words would be lost with it.
+#[test]
+fn an_svg_with_a_mask_is_drawn_from_its_bitmap_in_other_colours() {
+    let shown = |content: &str, has_twin: bool| {
+        let svg = format!(
+            r##"<svg viewBox="0 0 20 10" xmlns="http://www.w3.org/2000/svg"><mask id="m"><rect width="9" height="9" fill="#fff"/></mask><g mask="url(#m)"><rect width="20" height="10" fill="red"/>{content}</g></svg>"##
+        );
+        let svg_id = "rId4";
+        let lum = r#"<a:lum bright="100000"/>"#;
+        let blip = if has_twin {
+            format!(
+                r#"<a:blip r:embed="rId3">{lum}<a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg_id}"/></a:ext></a:extLst></a:blip>"#
+            )
+        } else {
+            format!(r#"<a:blip r:embed="{svg_id}">{lum}</a:blip>"#)
+        };
+        let fill = format!("{blip}<a:stretch><a:fillRect/></a:stretch>");
+        let image = |rid: &str, name: &str, data: Vec<u8>| TestSlideImage {
+            rid: rid.to_string(),
+            path: format!("../media/{name}"),
+            data,
+            relationship_type: None,
+        };
+        let slide = make_slide_xml(&[make_custom_pic_xml(0, 0, 2_000_000, 1_000_000, &fill)]);
+        let images = vec![
+            image("rId3", "image1.bmp", make_test_bmp()),
+            image(svg_id, "image2.svg", svg.clone().into_bytes()),
+        ];
+        let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(slide, images)]);
+        let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+        let picture = get_image(&first_fixed_page(&doc).elements[0]).clone();
+        if picture.format == ImageFormat::Svg {
+            assert!(picture.data[..] == *svg.as_bytes(), "its own colours");
+            return "svg";
+        }
+        let pixels = image::load_from_memory(&picture.data).unwrap().into_rgb8();
+        assert!(pixels.pixels().all(|pixel| pixel.0 == [255; 3]));
+        "bitmap"
+    };
+    assert_eq!(shown("", true), "bitmap");
+    assert_eq!(shown("", false), "svg");
+    assert_eq!(shown("<text>Words</text>", true), "svg");
+}
+
+/// The light and the mirror image belong to the picture's own plane, which the
+/// camera turns with them.
+#[test]
+fn a_picture_under_a_camera_keeps_its_light_and_reflection() {
+    let pic = make_custom_pic_xml(
+        0,
+        0,
+        2_000_000,
+        1_000_000,
+        r#"<a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch>"#,
+    )
+    .replace(
+        "</a:xfrm>",
+        r#"</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:reflection stA="30000" endPos="30000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/></a:effectLst><a:scene3d><a:camera prst="perspectiveContrastingLeftFacing"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="127000"><a:bevelT w="63500" h="25400"/></a:sp3d>"#,
+    );
+    let images = vec![TestSlideImage {
+        rid: "rId3".to_string(),
+        path: "../media/image1.bmp".to_string(),
+        data: make_test_bmp(),
+        relationship_type: None,
+    }];
+    let data = build_test_pptx_with_images(SLIDE_CX, SLIDE_CY, &[(make_slide_xml(&[pic]), images)]);
+    let (doc, _) = PptxParser.parse(&data, &ConvertOptions::default()).unwrap();
+    let page = first_fixed_page(&doc);
+    let (front, sides) = page.elements.split_last().unwrap();
+    assert!(!sides.is_empty(), "the sides of the solid come first");
+    let FixedElementKind::Projected(turned) = &front.kind else {
+        panic!("a turned picture, got {:?}", front.kind);
+    };
+    let FixedElementKind::Effected(front) = &turned.element.kind else {
+        panic!("its front with effects, got {:?}", turned.element.kind);
+    };
+    assert!(front.effects.reflection.is_some());
+    assert!(
+        front
+            .effects
+            .relief
+            .as_ref()
+            .is_some_and(|it| it.bevel.is_some())
+    );
+}
+
+#[test]
+fn an_svg_cropped_to_an_oval_is_cut_by_an_ellipse() {
+    let oval = svg_house("", "ellipse");
+    // A corner radius of half the height would leave straight sides.
+    assert!(oval.contains("clipPath"), "{oval}");
 }
 
 #[test]

@@ -168,6 +168,8 @@ pub(super) struct Builder<'a, 'm> {
     named: HashMap<&'a str, &'a Element>,
     pub(super) nodes: Vec<Node<'a>>,
     steps: usize,
+    /// Whether a bound left part of the diagram out.
+    is_cut: bool,
 }
 
 impl<'a, 'm> Builder<'a, 'm> {
@@ -179,11 +181,12 @@ impl<'a, 'm> Builder<'a, 'm> {
             named,
             nodes: Vec::new(),
             steps: 0,
+            is_cut: false,
         };
         let root = layout.child("layoutNode")?;
         builder.layout_node(root, model.root, None, 0);
-        (!builder.nodes.is_empty() && builder.steps < MAX_STEPS && !model.is_exhausted())
-            .then_some(builder.nodes)
+        // Part of a diagram would lose names without a word.
+        (!builder.nodes.is_empty() && !builder.is_cut && !model.is_cut()).then_some(builder.nodes)
     }
 
     fn layout_node(
@@ -194,6 +197,7 @@ impl<'a, 'm> Builder<'a, 'm> {
         depth: usize,
     ) {
         if self.nodes.len() >= MAX_NODES || depth > MAX_DEPTH {
+            self.is_cut = true;
             return;
         }
         let name = element.attr("name").unwrap_or("");
@@ -249,11 +253,13 @@ impl<'a, 'm> Builder<'a, 'm> {
 
     fn contents(&mut self, element: &'a Element, point: usize, node: usize, depth: usize) {
         if depth > MAX_DEPTH {
+            self.is_cut = true;
             return;
         }
         for child in &element.children {
             self.steps += 1;
             if self.steps >= MAX_STEPS {
+                self.is_cut = true;
                 return;
             }
             match child.name.as_str() {
@@ -283,12 +289,11 @@ impl<'a, 'm> Builder<'a, 'm> {
                 "shape" => self.nodes[node].shape = Some(child),
                 "presOf" => {
                     self.nodes[node].states_text = true;
-                    self.nodes[node].text = self
-                        .model
-                        .select(point, child)
-                        .into_iter()
-                        .take(MAX_NODES)
-                        .collect();
+                    self.nodes[node].text = self.model.select(point, child);
+                    if self.nodes[node].text.len() > MAX_NODES {
+                        self.is_cut = true;
+                        return;
+                    }
                 }
                 "constrLst" => self.nodes[node]
                     .constraints

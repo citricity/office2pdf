@@ -174,6 +174,48 @@ impl LineLanguage {
     }
 }
 
+/// How languages write numbers where that is not 1,234.5: the decimal sign and
+/// the one that groups thousands, as Windows has them. A tag stands for those
+/// that start with it, unless a longer one is listed too.
+const NUMBER_MARKS: &[((char, char), &str)] = &[
+    (
+        (',', '\u{A0}'),
+        "af agq az-cyrl ba bas be bg br co cs cu cv de-at dua dyo en-fi en-se en-za eo es-cr et ewo ff fi fr-ca gsw-fr hu ka kab kea kk ksf ksh ky la lb lt lv nb nmg nn no nr oc os pl prg pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl ru sah se shi sk sma smj smn sms sq ss st sv tg tk ts tt tzm uk uz ve yav zgh",
+    ),
+    (
+        (',', '.'),
+        "ar-mr arn ast az bs ca da de dsb el en-at en-be en-de en-dk en-id en-nl en-si es eu fo fr-be fr-lu fr-ma fur fy gl gn hr hsb ia id is it jgo jv kgp kkj kl ln lo lu mgh mk ms-bn ms-id mua nds nl nnh ps pt quz rn ro rw sc seh sg sl sr su sw-cd tr uz-arab vi wo yrl",
+    ),
+    (
+        ('.', ','),
+        "es-419 es-br es-bz es-cu es-do es-gt es-hn es-mx es-ni es-pa es-pe es-pr es-sv es-us fa-af ks-deva oc-es quz-pe tzm-arab",
+    ),
+    (('.', '\u{A0}'), "dje khq mfe nso ses tn twq xh"),
+    (('.', '\u{2019}'), "de-ch de-li en-ch gsw it-ch rm wal"),
+    (('/', ','), "fa"),
+    ((',', '\u{202F}'), "fr"),
+    (('.', '\u{60C}'), "ks"),
+    ((',', '\u{2019}'), "wae"),
+    (('.', '\u{2E41}'), "ff-adlm"),
+];
+
+/// The decimal sign and the grouping sign of the language of a BCP 47 tag such
+/// as `de-DE`.
+pub fn number_marks(tag: &str) -> (char, char) {
+    let tag = tag.to_ascii_lowercase().replace('_', "-");
+    let mut rest = tag.as_str();
+    loop {
+        let stated = |(_, tags): &&(_, &str)| tags.split(' ').any(|listed| listed == rest);
+        if let Some((marks, _)) = NUMBER_MARKS.iter().find(stated) {
+            return *marks;
+        }
+        match rest.rfind('-') {
+            Some(end) => rest = &rest[..end],
+            None => return ('.', ','),
+        }
+    }
+}
+
 /// Paragraph-level formatting.
 #[derive(Debug, Clone, Default)]
 pub struct ParagraphStyle {
@@ -493,6 +535,16 @@ impl PairKerning {
         }
     }
 
+    /// The model for letters that are drawn smaller than the run of
+    /// `font_size_pt` they belong to, whose size still decides.
+    pub fn at_part_of(self, font_size_pt: f64) -> Self {
+        if self.applies_at(Some(font_size_pt)) {
+            PairKerning::AtOrAbovePt(0.0)
+        } else {
+            PairKerning::Never
+        }
+    }
+
     /// Whether kerning applies to a run set at `font_size_pt`.
     ///
     /// The comparison is inclusive: Word kerns text *at* the threshold, so a
@@ -601,6 +653,8 @@ pub struct TextStyle {
     pub effects: Option<Box<super::Effects>>,
     /// The language whose marks a slide's text keeps from its lines' edges.
     pub line_language: Option<LineLanguage>,
+    /// The decimal and the grouping sign of the language, for decimal tabs.
+    pub number_marks: Option<(char, char)>,
     /// The fonts a slide's run names for other scripts, until the parser has
     /// split the run by script.
     pub script_fonts: Option<Box<ScriptFonts>>,
@@ -731,6 +785,9 @@ impl TextStyle {
         }
         if other.line_language.is_some() {
             self.line_language = other.line_language;
+        }
+        if other.number_marks.is_some() {
+            self.number_marks = other.number_marks;
         }
         if let Some(other) = &other.script_fonts {
             let fonts = self.script_fonts.get_or_insert_default();

@@ -21,6 +21,7 @@ use crate::ir::{
     Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartGrouping, ChartLine,
     ChartMarkLook, ChartStyleLook, ChartType, ChartValueAxisRole, Color, GradientFill, Shadow,
 };
+use crate::parser::drawingml::SchemeColors;
 
 /// The weight of an automatic series line in weights of the theme's first
 /// line: in the chart styles that shade their marks, and in the others.
@@ -109,6 +110,25 @@ fn own_color_map(chart_xml: &str) -> Option<ColorMapData> {
             _ => {}
         }
     }
+}
+
+/// Give a title the file says nothing of, a lone series' name, the look the
+/// chart's style part has for titles, save what the chart's own text states.
+pub(super) fn apply_style_title(chart: &mut Chart, style: &str, scheme: &SchemeColors<'_>) {
+    if chart.title.is_some() || chart.has_automatic_title || chart.auto_title_deleted {
+        return;
+    }
+    let Some(mut look) = crate::parser::chart::style_title_look(style, scheme) else {
+        return;
+    };
+    if chart.text_style.size_pt.is_some() {
+        look.size_pt = None;
+    }
+    look.bold = chart.text_style.bold.or(look.bold);
+    if chart.text_style.color.is_some() {
+        (look.color, look.alpha) = (None, None);
+    }
+    chart.title_text_style = look;
 }
 
 /// Give every series what the chart's style (`c:style`) draws an automatic
@@ -217,6 +237,10 @@ pub(super) fn apply_style_look(
         text,
     };
     apply_style_chrome(chart, style, &lines, light);
+    // On a dark slide the text is light; black needs no saying.
+    if text != Color::new(0, 0, 0) {
+        chart.text_style.color.get_or_insert(text);
+    }
     apply_theme_line_width(chart, theme_line_pt);
 }
 
@@ -677,8 +701,7 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
         chart.auto_title_deleted = true;
     }
     if let Some(axis) = &chart.secondary_value_axis
-        && axis.deleted
-        && !chart.value_axis_deleted
+        && axis.deleted != chart.value_axis_deleted
         && chart.grouping != ChartGrouping::PercentStacked
         && (chart.series.iter())
             .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
@@ -692,8 +715,59 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
             })
     {
         // PowerPoint reads what a deleted axis had against the one left. Bars
-        // stay a group of their own, which the layout sees to.
-        chart.secondary_value_axis = None;
+        // stay a group of their own, which the layout sees to. The title of
+        // the deleted one still prints, on its own side.
+        chart.axis_details.secondary_value_title_alone = true;
+        if let Some(left) = chart.secondary_value_axis.take()
+            && !left.deleted
+        {
+            chart.value_axis_deleted = false;
+            chart.value_axis_number_format = left.number_format;
+            chart.value_axis_major_unit = left.major_unit;
+            chart.value_axis_min = left.min;
+            chart.value_axis_max = left.max;
+            chart.value_axis_major_tick_mark = left.major_tick_mark;
+            chart.value_axis_line = left.line;
+            chart.value_axis_text_font_family = left.text_font_family;
+            chart.value_axis_text_style = left.text_style;
+            let details = &mut chart.axis_details;
+            details.value_labels_hidden = details.secondary_value_labels_hidden;
+            details.value_unit = details.secondary_value_unit.take();
+            std::mem::swap(
+                &mut details.stated_value_title,
+                &mut details.secondary_value_title,
+            );
+            std::mem::swap(
+                &mut details.value_title_turn,
+                &mut details.secondary_value_title_turn,
+            );
+            std::mem::swap(
+                &mut details.typefaces.value_title,
+                &mut details.typefaces.secondary_value_title,
+            );
+            let marks = std::mem::take(&mut details.secondary_value_marks);
+            details.value_labels_at_edge = marks.labels_at_edge;
+            // The gridlines of a deleted axis stay as well.
+            details.value_gridline = marks.gridline.or(details.value_gridline);
+            details.pose.value_labels_high = marks.labels_high;
+            details.pose.value_minor_gridline =
+                (marks.minor_gridline).or(details.pose.value_minor_gridline);
+            details.pose.value_minor_tick_mark = marks.minor_tick_mark;
+            details.pose.value_minor_unit = marks.minor_unit;
+            details.pose.value_reversed = details.pose.secondary_value_reversed;
+            details.pose.value_crossing = match left.side {
+                crate::ir::ValueAxisSide::Left => crate::ir::ChartAxisCrossing::Minimum,
+                _ => crate::ir::ChartAxisCrossing::Maximum,
+            };
+            std::mem::swap(
+                &mut chart.axis_title_styles.value,
+                &mut details.secondary_value_title_style,
+            );
+            chart.major_gridline_line = (details.value_gridline)
+                .or(details.category_gridline)
+                .unwrap_or(ChartLine::Suppressed);
+            chart.value_axis_title = details.stated_value_title.clone();
+        }
         for series in &mut chart.series {
             series.value_axis = ChartValueAxisRole::Primary;
         }

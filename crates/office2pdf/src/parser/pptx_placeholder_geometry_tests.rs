@@ -1547,3 +1547,369 @@ fn a_layouts_table_placeholder_neither_prints_nor_gives_a_place() {
     assert!(page_of("", &plain).contains("Cell"));
     assert!(page_of(&table, "").contains("Cell"));
 }
+
+/// What a layout's placeholder states of its outline, line and effects.
+const STATED_PAINT: &str = r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 40000"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="FFDD99"/></a:solidFill><a:ln w="50800"><a:solidFill><a:srgbClr val="CC4422"/></a:solidFill></a:ln><a:effectLst><a:glow rad="63500"><a:srgbClr val="8844CC"/></a:glow></a:effectLst>"#;
+
+/// The page of a slide whose picture stands in a placeholder that states
+/// `STATED_PAINT` and itself says `own`.
+fn picture_in_painted_placeholder(own: &str) -> Document {
+    let layout = make_shaped_picture_placeholder_sp(
+        r#"type="pic" idx="14""#,
+        (0, 0, 2_000_000, 1_000_000),
+        STATED_PAINT,
+    )
+    .replace(r#"<a:noFill/><a:ln w="387350"><a:noFill/></a:ln>"#, "");
+    parse_document(&build_test_pptx_with_layout_master_and_image(
+        &make_slide_with_shapes(&[make_placeholder_pic(r#"type="pic" idx="14""#, own)]),
+        &make_layout_with_shapes(&[layout]),
+        &make_master_with_shapes(&[]),
+        "png",
+        &make_opaque_png(),
+    ))
+}
+
+#[test]
+fn a_picture_takes_the_line_fill_and_effects_of_its_placeholder() {
+    let doc = picture_in_painted_placeholder("");
+    let FixedElementKind::Effected(shown) = &first_fixed_page(&doc).elements[0].kind else {
+        panic!("a glowing picture");
+    };
+    assert!(shown.effects.glow.is_some());
+    // The placeholder's colour lies behind the picture.
+    assert_eq!(shown.body.len(), 2, "{:?}", shown.body);
+    let picture = image_tests::get_image(&shown.body[1]);
+    let line = picture.stroke.as_ref().expect("the placeholder's line");
+    assert_eq!(
+        (line.width, line.color),
+        (4.0, Color::new(0xCC, 0x44, 0x22))
+    );
+    assert!(matches!(
+        picture.clip_shape,
+        Some(crate::ir::ImageClipShape::RoundedRect(share)) if (share - 0.4).abs() < 1e-9
+    ));
+}
+
+#[test]
+fn what_a_picture_says_itself_counts_before_its_placeholder() {
+    let own = r#"<a:noFill/><a:ln w="12700"/><a:effectLst/>"#;
+    let doc = picture_in_painted_placeholder(own);
+    let page = first_fixed_page(&doc);
+    assert_eq!(page.elements.len(), 1);
+    let line = first_image(page).1.stroke.as_ref().unwrap();
+    assert_eq!(
+        (line.width, line.color),
+        (1.0, Color::new(0xCC, 0x44, 0x22))
+    );
+
+    let unlined = picture_in_painted_placeholder("<a:ln><a:noFill/></a:ln><a:effectLst/>");
+    let page = first_fixed_page(&unlined);
+    assert!(first_image(page).1.stroke.is_none());
+}
+
+#[test]
+fn text_takes_the_effects_and_adjustments_of_its_placeholder() {
+    let page_with = |paint: &str, slide_style: &str| {
+        let sp_pr = format!(
+            r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm>{paint}</p:spPr>"#
+        );
+        let ph = r#"type="body" idx="1""#;
+        let layout = make_placeholder_sp(ph, None, "Prompt").replace("<p:spPr/>", &sp_pr);
+        let slide = make_placeholder_sp(ph, None, "Hello")
+            .replace("<p:spPr/>", &format!("<p:spPr/>{slide_style}"));
+        parse_document(&build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[slide]),
+            &make_layout_with_shapes(&[layout]),
+            &make_master_with_shapes(&[]),
+        ))
+    };
+    let doc = page_with(STATED_PAINT, "");
+    let FixedElementKind::Effected(shown) = &first_fixed_page(&doc).elements[0].kind else {
+        panic!("a glowing shape");
+    };
+    assert!(shown.effects.glow.is_some());
+    let FixedElementKind::Shape(shape) = &shown.body[0].kind else {
+        panic!("the shape first, got {:?}", shown.body[0].kind);
+    };
+    assert!(matches!(
+        shape.kind,
+        ShapeKind::RoundedRectangle { radius_fraction } if (radius_fraction - 0.4).abs() < 1e-9
+    ));
+
+    // A style of the slide's own counts first, even one without an effect.
+    let none = r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"/></p:style>"#;
+    let doc = page_with(STATED_PAINT, none);
+    let elements = &first_fixed_page(&doc).elements;
+    assert!(
+        !(elements.iter()).any(|it| matches!(it.kind, FixedElementKind::Effected(_))),
+        "{elements:?}"
+    );
+}
+
+/// PowerPoint keeps the text of an oval inside it, painted or not.
+#[test]
+fn text_stays_inside_an_outline_nobody_paints() {
+    let room = |preset: &str| {
+        let layout = make_placeholder_sp(r#"type="body" idx="1""#, None, "Prompt").replace(
+            "<p:spPr/>",
+            &format!(
+                r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom></p:spPr>"#
+            ),
+        );
+        let doc = parse_document(&build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[make_placeholder_sp(
+                r#"type="body" idx="1""#,
+                None,
+                "Hello",
+            )]),
+            &make_layout_with_shapes(&[layout]),
+            &make_master_with_shapes(&[]),
+        ));
+        let element = find_text_box_with_text(first_fixed_page(&doc), "Hello");
+        let FixedElementKind::TextBox(text) = &element.kind else {
+            unreachable!()
+        };
+        element.width - text.padding.left - text.padding.right
+    };
+    assert!(room("ellipse") < room("rect") * 0.8);
+}
+
+/// A style of the slide's own counts before all the layout states, even one
+/// that paints nothing; the layout's own style counts after that.
+#[test]
+fn a_style_of_its_own_counts_before_the_layouts_paint() {
+    let theme = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fmtScheme name=""><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="38100"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+    let style = |index: u32| {
+        format!(
+            r#"<p:style><a:lnRef idx="{index}"><a:srgbClr val="0000FF"/></a:lnRef><a:fillRef idx="{index}"><a:srgbClr val="00FF00"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"/></p:style>"#
+        )
+    };
+    let (green, blue) = (Color::new(0, 255, 0), Color::new(0, 0, 255));
+    let gradient = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFF00"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>"#;
+    let box_of = |paint: &str| {
+        format!(
+            r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm><a:prstGeom prst="rect"/>{paint}</p:spPr>"#
+        )
+    };
+    let solid = r#"<a:solidFill><a:srgbClr val="FFDD99"/></a:solidFill><a:ln w="50800"><a:solidFill><a:srgbClr val="CC4422"/></a:solidFill></a:ln>"#;
+
+    // What is painted: the fills, whether there is a gradient, the lines.
+    let painted = |page: &FixedPage| {
+        let (mut fills, mut has_gradient, mut lines) = (Vec::new(), false, Vec::new());
+        for element in &page.elements {
+            let stroke = match &element.kind {
+                FixedElementKind::Shape(shape) => {
+                    fills.extend(shape.fill.filter(|_| shape.gradient_fill.is_none()));
+                    has_gradient |= shape.gradient_fill.is_some();
+                    shape.stroke.as_ref()
+                }
+                FixedElementKind::TextBox(text) => {
+                    fills.extend(text.fill);
+                    text.stroke.as_ref()
+                }
+                FixedElementKind::Image(image) => image.stroke.as_ref(),
+                _ => None,
+            };
+            let seen = stroke.filter(|line| line.style != crate::ir::BorderLineStyle::None);
+            lines.extend(seen.map(|line| line.color));
+        }
+        (fills, has_gradient, lines)
+    };
+    let pages = |layout_paint: &str, layout_style: &str, own_style: &str| {
+        let pic = r#"type="pic" idx="14""#;
+        let body = r#"type="body" idx="1""#;
+        let layout = |ph: &str| {
+            make_placeholder_sp(ph, None, "Prompt").replace(
+                "<p:spPr/>",
+                &format!("{}{layout_style}", box_of(layout_paint)),
+            )
+        };
+        let picture =
+            make_placeholder_pic(pic, "").replace("</p:pic>", &format!("{own_style}</p:pic>"));
+        let shape = make_placeholder_sp(body, None, "Hello")
+            .replace("<p:spPr/>", &format!("<p:spPr/>{own_style}"));
+        [(pic, picture), (body, shape)].map(|(ph, own)| {
+            let deck = build_test_pptx_with_layout_master_and_image(
+                &make_slide_with_shapes(&[own]),
+                &make_layout_with_shapes(&[layout(ph)]),
+                &make_master_with_shapes(&[]),
+                "png",
+                &make_opaque_png(),
+            );
+            painted(first_fixed_page(&parse_document(&theme_tests::with_theme(
+                &deck, theme,
+            ))))
+        })
+    };
+    for (fills, has_gradient, lines) in pages(solid, "", &style(1)) {
+        assert_eq!(
+            (fills, has_gradient, lines),
+            (vec![green], false, vec![blue])
+        );
+    }
+    for painted in pages(solid, &style(1), &style(0)) {
+        assert_eq!(painted, (vec![], false, vec![]));
+    }
+    // The layout's gradient is not lost to the layout's own style.
+    for (fills, has_gradient, _) in pages(gradient, &style(1), "") {
+        assert_eq!((fills, has_gradient), (vec![], true));
+    }
+}
+
+/// PowerPoint writes text on one line where the outline gives it no room, off
+/// the slide if need be; `include_hidden_objects` keeps it in the box.
+#[test]
+fn text_without_room_is_wrapped_when_nothing_may_be_hidden() {
+    for geometry in [
+        r#"<a:prstGeom prst="line"/>"#,
+        r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#,
+    ] {
+        let layout = make_placeholder_sp(r#"type="body" idx="1""#, None, "Prompt").replace(
+            "<p:spPr/>",
+            &format!(
+                r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/></a:xfrm>{geometry}</p:spPr>"#
+            ),
+        );
+        let data = build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[make_placeholder_sp(
+                r#"type="body" idx="1""#,
+                None,
+                "Hello",
+            )]),
+            &make_layout_with_shapes(&[layout]),
+            &make_master_with_shapes(&[]),
+        );
+        let is_wrapped = |all: bool| {
+            let options = ConvertOptions {
+                include_hidden_objects: all,
+                ..ConvertOptions::default()
+            };
+            let (doc, _) = PptxParser.parse(&data, &options).unwrap();
+            let element = find_text_box_with_text(first_fixed_page(&doc), "Hello");
+            let FixedElementKind::TextBox(text) = &element.kind else {
+                unreachable!()
+            };
+            !text.no_wrap && element.width > 199.0
+        };
+        assert_eq!([false, true].map(is_wrapped), [false, true], "{geometry}");
+    }
+}
+
+/// A shape turned away by its camera shows its text mirrored if nothing
+/// stands before it, and else not at all, with a warning.
+#[test]
+fn text_that_a_camera_hides_is_told_of_and_may_be_kept() {
+    let fill = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let deep = r#"<a:sp3d extrusionH="127000"/>"#;
+    // How the text is shown, and whether there is a warning.
+    let shown_with = |turn: u32, paint: &str, solid: &str, all: bool, is_texts: bool| {
+        let shape = make_placeholder_sp(r#"type="body" idx="1""#, None, "Hello").replace(
+            "<p:spPr/>",
+            &format!(
+                r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"/>{paint}<a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="{turn}" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"/></a:scene3d>{solid}</p:spPr>"#
+            ),
+        );
+        // The same camera, looking at the text alone.
+        let scene = shape.find("<a:scene3d>").unwrap()..shape.find("</p:spPr>").unwrap();
+        let shape = if is_texts {
+            let body = format!("<a:bodyPr>{}</a:bodyPr>", &shape[scene.clone()]);
+            shape
+                .replace(&shape[scene], "")
+                .replace("<a:bodyPr/>", &body)
+        } else {
+            shape
+        };
+        let data = build_test_pptx_with_layout_master(
+            SLIDE_CX,
+            SLIDE_CY,
+            &make_slide_with_shapes(&[shape]),
+            &make_layout_with_shapes(&[]),
+            &make_master_with_shapes(&[]),
+        );
+        let options = ConvertOptions {
+            include_hidden_objects: all,
+            ..ConvertOptions::default()
+        };
+        let (doc, warnings) = PptxParser.parse(&data, &options).unwrap();
+        let has_words =
+            |text: &crate::ir::TextBoxData| format!("{:?}", text.content).contains("Hello");
+        let seen = (first_fixed_page(&doc).elements.iter()).find_map(|it| match &it.kind {
+            FixedElementKind::TextBox(text) if has_words(text) => Some("flat"),
+            FixedElementKind::Projected(turned) => match &turned.element.kind {
+                FixedElementKind::TextBox(text) if has_words(text) => {
+                    let [a, b, c, d] = turned.matrix;
+                    Some(if a * d < b * c { "mirrored" } else { "turned" })
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        let is_told = (warnings.iter()).any(|it| it.to_string().contains("3-D view hides"));
+        (seen, is_told)
+    };
+    let shown =
+        |turn: u32, paint: &str, solid: &str, all: bool| shown_with(turn, paint, solid, all, false);
+    let (behind, side) = (10_800_000, 5_400_000);
+    assert_eq!(shown(2_400_000, fill, deep, false), (Some("turned"), false));
+    assert_eq!(shown(behind, "", deep, false), (Some("mirrored"), false));
+    assert_eq!(shown(behind, fill, "", false), (Some("mirrored"), false));
+    for (turn, solid) in [(behind, deep), (side, ""), (side, deep)] {
+        assert_eq!(shown(turn, fill, solid, false), (None, true));
+        assert_eq!(shown(turn, fill, solid, true), (Some("flat"), false));
+    }
+    assert_eq!(shown_with(side, fill, "", false, true), (None, true));
+    assert_eq!(
+        shown_with(side, fill, "", true, true),
+        (Some("flat"), false)
+    );
+}
+
+#[test]
+fn an_adjustment_far_out_of_range_keeps_the_shape() {
+    for value in ["-1e300", "1e300", "-100000000", "2147483647"] {
+        for preset in [
+            "roundRect",
+            "homePlate",
+            "chevron",
+            "triangle",
+            "rightArrow",
+            "star5",
+        ] {
+            let layout = make_placeholder_sp(r#"type="body" idx="1""#, None, "Prompt");
+            let shape = make_placeholder_sp(r#"type="body" idx="1""#, None, "Hello").replace(
+                "<p:spPr/>",
+                &format!(
+                    r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/></a:xfrm><a:prstGeom prst="{preset}"><a:avLst><a:gd name="adj" fmla="val {value}"/><a:gd name="adj1" fmla="val {value}"/></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr>"#
+                ),
+            );
+            let doc = parse_document(&build_test_pptx_with_layout_master(
+                SLIDE_CX,
+                SLIDE_CY,
+                &make_slide_with_shapes(&[shape]),
+                &make_layout_with_shapes(&[layout]),
+                &make_master_with_shapes(&[]),
+            ));
+            for element in &first_fixed_page(&doc).elements {
+                let FixedElementKind::Shape(shape) = &element.kind else {
+                    continue;
+                };
+                match &shape.kind {
+                    ShapeKind::RoundedRectangle { radius_fraction } => {
+                        assert!((0.0..=0.5).contains(radius_fraction), "{preset} {value}");
+                    }
+                    ShapeKind::Polygon { vertices } => assert!(
+                        (vertices.iter()).all(|(x, y)| x.abs() <= 3.0 && y.abs() <= 3.0),
+                        "{preset} {value}: {vertices:?}"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+}

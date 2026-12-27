@@ -161,7 +161,7 @@ const PRESETS: &[(&str, u32)] = &[
 
 /// The colour of a preset name, which may abbreviate `dark`, `light` and
 /// `medium` and spell `gray` either way.
-pub(super) fn preset(name: &str) -> Option<Color> {
+pub(crate) fn preset(name: &str) -> Option<Color> {
     let mut name = name.to_ascii_lowercase().replace("grey", "gray");
     for (short, long) in [("dk", "dark"), ("lt", "light"), ("med", "medium")] {
         if let Some(rest) = name.strip_prefix(short)

@@ -1007,6 +1007,21 @@ pub(super) fn parse_chart_xml_with_defaults(
                     .as_ref()
                     .map(|axis| axis.title_turn)
                     .unwrap_or_default(),
+                secondary_value_title_alone: false,
+                secondary_value_marks: secondary_value_axis
+                    .as_ref()
+                    .map(|axis| {
+                        let labels = axis.tick_label_position.as_deref();
+                        crate::ir::ChartValueAxisMarks {
+                            labels_high: labels == Some("high"),
+                            labels_at_edge: labels_keep_to_edge(labels),
+                            gridline: axis.gridline,
+                            minor_gridline: axis.minor_gridline,
+                            minor_tick_mark: axis.minor_tick_mark,
+                            minor_unit: axis.minor_unit,
+                        }
+                    })
+                    .unwrap_or_default(),
                 plot_area_fill,
                 plot_area_outline,
             }
@@ -1241,6 +1256,57 @@ fn parse_edge_layout(reader: &mut Reader<&[u8]>) -> Option<(ChartTitleLayout, Op
         ChartTitleLayout { x, y },
         w.zip(h).filter(|(w, h)| near(*w) && near(*h)),
     ))
+}
+
+/// `ST_TextFontSize` ends at 400,000 hundredths of a point.
+const MAX_TEXT_PT: f64 = 4_000.0;
+
+/// The look a chart style part gives the title, or `None` where it has none
+/// for it. What it leaves out is as plain text has it.
+pub(crate) fn style_title_look(style: &str, scheme: &SchemeColors<'_>) -> Option<ChartTextStyle> {
+    const COLORS: [&[u8]; 4] = [b"srgbClr", b"schemeClr", b"sysClr", b"prstClr"];
+    let mut reader = Reader::from_str(style);
+    let mut look: Option<ChartTextStyle> = None;
+    let mut in_font: bool = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if in_font && COLORS.contains(&e.local_name().as_ref()) => {
+                let parsed = drawingml::parse_color_from_start(&mut reader, e, scheme);
+                if let Some(look) = &mut look {
+                    (look.color, look.alpha) = (parsed.color, parsed.alpha);
+                }
+            }
+            Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
+                b"title" => {
+                    look = Some(ChartTextStyle {
+                        bold: Some(false),
+                        ..ChartTextStyle::default()
+                    });
+                }
+                b"fontRef" => in_font = look.is_some(),
+                b"defRPr" => {
+                    if let Some(look) = &mut look {
+                        read_def_rpr_into(e, look);
+                        // No size DrawingML allows is larger.
+                        look.size_pt = look.size_pt.filter(|size| *size <= MAX_TEXT_PT);
+                    }
+                }
+                name if in_font && COLORS.contains(&name) => {
+                    if let Some(look) = &mut look {
+                        look.color = drawingml::parse_color_from_empty(e, scheme).color;
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(ref e)) => match e.local_name().as_ref() {
+                b"title" => return look,
+                b"fontRef" => in_font = false,
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
 }
 
 /// Read `c:chartSpace/c:txPr` into the face and the run properties its

@@ -113,6 +113,28 @@ pub(super) fn build_test_pptx_with_theme(
     zip.finish().unwrap().into_inner()
 }
 
+/// The deck with a theme for its presentation.
+pub(super) fn with_theme(deck: &[u8], theme: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut from = zip::ZipArchive::new(Cursor::new(deck)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = FileOptions::default();
+    for index in 0..from.len() {
+        let mut part = from.by_index(index).unwrap();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if part.name().unwrap() == "ppt/_rels/presentation.xml.rels" {
+            let relationships = String::from_utf8(data).unwrap();
+            data = relationships.replace("</Relationships>", r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#).into_bytes();
+        }
+        to.start_file(part.name().unwrap(), options).unwrap();
+        to.write_all(&data).unwrap();
+    }
+    to.start_file("ppt/theme/theme1.xml", options).unwrap();
+    to.write_all(theme.as_bytes()).unwrap();
+    to.finish().unwrap().into_inner()
+}
+
 pub(super) fn build_test_pptx_with_layout_master(
     slide_cx_emu: i64,
     slide_cy_emu: i64,

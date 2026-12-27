@@ -230,6 +230,20 @@ struct Face<'a> {
     offset: f64,
 }
 
+/// How wide East Asian faces set a letter of their scripts, in ems; `None` for
+/// letters of others.
+fn ideograph_width_em(letter: char) -> Option<f64> {
+    match letter {
+        // The half-width forms of the block of full-width ones.
+        '\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}' => Some(0.5),
+        '\u{3040}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ffef}' => Some(1.0),
+        _ => None,
+    }
+}
+
 impl<'a> Face<'a> {
     fn new(family: Option<&'a str>, bold: bool, size: f64) -> Self {
         let family: &str = family.unwrap_or(crate::defaults::TYPST_DEFAULT_FONT_FAMILY);
@@ -263,9 +277,31 @@ impl<'a> Face<'a> {
     }
 
     fn width(&self, text: &str) -> f64 {
-        chart_text_advance_em(self.family, self.bold, text)
-            .unwrap_or(0.5 * text.chars().count() as f64)
-            * self.size
+        let em: Option<f64> = chart_text_advance_em(self.family, self.bold, text);
+        em.unwrap_or_else(|| self.stood_in_width(text)) * self.size
+    }
+
+    /// The width in ems of text the face lacks letters for. The face that
+    /// stands in for it sets an ideograph an em wide.
+    fn stood_in_width(&self, text: &str) -> f64 {
+        let mut ideographs: f64 = 0.0;
+        let mut rest = String::new();
+        for letter in text.chars() {
+            match ideograph_width_em(letter) {
+                Some(width) => {
+                    let own = chart_text_advance_em(
+                        self.family,
+                        self.bold,
+                        letter.encode_utf8(&mut [0; 4]),
+                    );
+                    ideographs += own.unwrap_or(width);
+                }
+                None => rest.push(letter),
+            }
+        }
+        ideographs
+            + chart_text_advance_em(self.family, self.bold, &rest)
+                .unwrap_or(0.5 * rest.chars().count() as f64)
     }
 
     fn widest(&self, texts: &[String]) -> f64 {
@@ -439,6 +475,10 @@ impl Plot {
     }
 }
 
+/// The least a line of a turned label holds where names print whole, over the
+/// size: a few letters, whatever room there is.
+const LEAST_WHOLE_LINE_EM: f64 = 6.0;
+
 /// How the category axis sets its labels.
 #[derive(Clone, Debug, PartialEq)]
 struct CategoryPlan {
@@ -446,6 +486,11 @@ struct CategoryPlan {
     labels: Vec<(usize, Vec<String>)>,
     /// The turn of every label, in degrees; `None` for level ones.
     turn: Option<f64>,
+    /// How far apart the lines of a turned label stand, where names print
+    /// whole: they share its slot.
+    pitch: f64,
+    /// How far up turned labels are moved to end on the chart.
+    lift: f64,
 }
 
 /// The defaults of a chart that states nothing, filled in: 10pt text, an
@@ -1165,6 +1210,8 @@ struct Legend<'a> {
     /// The box the file places the legend in; its extent is zero where the
     /// file states only the corner.
     stated: Option<Plot>,
+    /// The chart's width and height.
+    frame: (f64, f64),
 }
 
 impl<'a> Legend<'a> {
@@ -1315,6 +1362,7 @@ impl<'a> Legend<'a> {
                     h: h * frame.1,
                 }
             }),
+            frame,
         };
         if legend.position.is_horizontal() {
             legend.rows = legend.break_rows();
@@ -1381,15 +1429,74 @@ impl<'a> Legend<'a> {
             } else {
                 0.0
             };
-            legend.wrap_names(frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT + more);
+            // No word of a name that prints whole is broken where the chart has
+            // room for it.
+            let least: f64 = if legend.whole_names {
+                legend.widest_word().min(legend.room_on_chart())
+            } else {
+                0.0
+            };
+            let usual: f64 = frame.0 * SIDE_LEGEND_SHARE - SIDE_LEGEND_TRAIL_PT + more;
+            legend.wrap_names(usual.max(least));
             legend.free_w = legend.widest_entry();
             if let Some(stated) = boxed {
-                legend.wrap_names(stated.w - SIDE_LEGEND_TRAIL_PT / 2.0);
+                legend.wrap_names((stated.w - SIDE_LEGEND_TRAIL_PT / 2.0).max(least));
             }
         } else {
             legend.free_w = legend.widest_entry();
         }
+        if legend.whole_names {
+            legend.keep_on_chart();
+        }
         Some(legend)
+    }
+
+    /// How wide an entry of a column may be before it runs off the chart.
+    fn room_on_chart(&self) -> f64 {
+        let left: f64 = self.stated.map_or(0.0, |stated| stated.x);
+        (self.frame.0 - left).max(self.frame.0 / 4.0) - SIDE_LEGEND_TRAIL_PT
+    }
+
+    /// The width of an entry of nothing but the widest word of all names.
+    fn widest_word(&self) -> f64 {
+        let words = (self.entries.iter()).flat_map(|entry| entry.name.split_whitespace());
+        let widest: f64 = words.map(|word| self.face.width(word)).fold(0.0, f64::max);
+        // A little more, or rounding breaks the word after all.
+        self.key_w + self.key_gap + widest + 0.01
+    }
+
+    /// Break the names that would run off the chart, or into the next column.
+    fn keep_on_chart(&mut self) {
+        let most: f64 = self.room_on_chart() + SIDE_LEGEND_TRAIL_PT;
+        let room: f64 = match self.stated_box() {
+            Some(stated) if self.box_columns == 1 => (stated.w - BOX_COLUMN_LEAD_PT)
+                .max(self.widest_word())
+                .min(most),
+            Some(stated) => (stated.w / self.box_columns as f64 - BOX_COLUMN_LEAD_PT).min(most),
+            None if self.position.is_horizontal() => {
+                (LEGEND_ROW_SHARE * most).min(most - self.key_lead())
+            }
+            None => most - SIDE_LEGEND_TRAIL_PT,
+        };
+        if self.widest_entry() > room {
+            self.wrap_names(room.max(self.key_w + self.key_gap + 2.0 * self.face.size));
+            if self.position.is_horizontal() && self.stated_box().is_none() {
+                self.rows = self.break_rows();
+            }
+        }
+    }
+
+    /// From one row to the next: closer than PowerPoint's where the names print
+    /// whole and there are more than half of the chart holds.
+    fn row_step(&self) -> f64 {
+        if !self.whole_names {
+            return self.row_pitch();
+        }
+        let step: f64 = self.row_pitch() + (self.most_lines - 1) as f64 * self.face.line;
+        let below: f64 = self
+            .stated
+            .map_or(self.frame.1 / 2.0, |stated| self.frame.1 - stated.y);
+        step.min(below.max(self.face.line) / self.rows.len().max(1) as f64)
     }
 
     /// What an entry of a row takes: its key's column and its name.
@@ -1533,7 +1640,7 @@ impl<'a> Legend<'a> {
             + self.free_w
             + SIDE_LEGEND_TRAIL_PT
             + self.lead_slope * (self.face.size - CHART_DEFAULT_TEXT_PT);
-        let row: f64 = (self.rows.len() + self.empty_rows).max(1) as f64 * self.row_pitch()
+        let row: f64 = (self.rows.len() + self.empty_rows).max(1) as f64 * self.row_step()
             + LEGEND_ROW_BAND_PT
             - SIDE_LEGEND_ROW_PT
             - self.grid_drop();
@@ -1544,10 +1651,14 @@ impl<'a> Legend<'a> {
             // as of its column.
             LegendPosition::TopRight => (
                 0.0,
-                self.entries
-                    .iter()
+                (self.entries.iter())
                     .map(|entry| self.entry_height(entry))
-                    .sum(),
+                    .sum::<f64>()
+                    .min(if self.whole_names {
+                        self.frame.1 / 2.0
+                    } else {
+                        f64::INFINITY
+                    }),
                 side - PLOT_INSET_PT,
                 TOP_RIGHT_LEGEND_FOOT_PT,
             ),
@@ -1579,8 +1690,14 @@ impl<'a> Legend<'a> {
         title_band: f64,
         attrs: &str,
     ) {
-        let pitch: f64 = self.row_pitch();
-        let below: f64 = (self.rows.len() + self.empty_rows - 1) as f64 * pitch;
+        let pitch: f64 = self.row_step();
+        let line: f64 = self.face.line.min(pitch / self.most_lines as f64);
+        let below: f64 = (self.rows.len() + self.empty_rows - 1) as f64 * pitch
+            + if self.whole_names {
+                (self.most_lines - 1) as f64 * line
+            } else {
+                0.0
+            };
         let first: f64 = match (self.stated, self.position) {
             (Some(stated), _) => {
                 stated.y + LEGEND_ROW_BAND_PT / 4.0 + self.face.ascent - STATED_ROW_LIFT_PT
@@ -1604,7 +1721,8 @@ impl<'a> Legend<'a> {
             let mut x: f64 = left;
             for index in row {
                 let entry: &LegendEntry = &self.entries[*index];
-                self.write_entry(out, chart, entry, x, first + number as f64 * pitch, attrs);
+                let baseline: f64 = first + number as f64 * pitch;
+                self.write_entry(out, chart, entry, (x, baseline), line, attrs);
                 x += column.unwrap_or_else(|| self.entry_room(entry) + space);
             }
         }
@@ -1624,8 +1742,19 @@ impl<'a> Legend<'a> {
         let lower_lines: f64 = lines.saturating_sub(1) as f64 * self.face.line;
         let columns: usize = self.box_columns.clamp(1, count);
         let least: f64 = BOX_ROW_SHARE * self.face.size + BOX_LOWER_LINE_SHARE * lower_lines;
-        let rows: usize = ((stated.h / least).floor() as usize).clamp(1, count.div_ceil(columns));
+        let needed: usize = count.div_ceil(columns);
+        let rows: usize = if self.whole_names {
+            needed
+        } else {
+            ((stated.h / least).floor() as usize).clamp(1, needed)
+        };
         let row_h: f64 = stated.h / rows as f64;
+        let line: f64 = if self.whole_names {
+            self.face.line.min(row_h / lines as f64)
+        } else {
+            self.face.line
+        };
+        let lower_lines: f64 = lines.saturating_sub(1) as f64 * line;
         let baseline = |row: usize| {
             stated.y + (row as f64 + 0.5) * row_h - lower_lines / 2.0 + self.key_drop()
         };
@@ -1635,7 +1764,7 @@ impl<'a> Legend<'a> {
             let gap: f64 = ((stated.w - taken) / (count + 1) as f64).max(0.0);
             let mut x: f64 = stated.x + gap + BOX_ROW_LEAD_PT;
             for entry in &self.entries {
-                self.write_entry(out, chart, entry, x, baseline(0), attrs);
+                self.write_entry(out, chart, entry, (x, baseline(0)), line, attrs);
                 x += entry.width + BOX_ENTRY_SPACE_PT + gap;
             }
             return;
@@ -1650,7 +1779,7 @@ impl<'a> Legend<'a> {
         };
         for (at, entry) in self.entries.iter().take(shown).enumerate() {
             let x: f64 = stated.x + (at % columns) as f64 * column_w + lead;
-            self.write_entry(out, chart, entry, x, baseline(at / columns), attrs);
+            self.write_entry(out, chart, entry, (x, baseline(at / columns)), line, attrs);
         }
     }
 
@@ -1676,6 +1805,18 @@ impl<'a> Legend<'a> {
             height += self.entry_height(entry);
             shown += 1;
         }
+        // Where all names are to print, those the chart has no room for stand
+        // closer together.
+        let squeeze: f64 = match self.stated {
+            _ if !self.whole_names || height <= 0.0 => 1.0,
+            Some(stated) => {
+                let below: f64 = h - stated.y - self.face.line / 2.0;
+                (below.max(self.face.line) / height).min(1.0)
+            }
+            None => (room.max(self.face.line) / height).min(1.0),
+        };
+        let height: f64 = height * squeeze;
+        let line: f64 = self.face.line * squeeze;
         let x: f64 = match (self.stated, self.position) {
             (Some(stated), _) => stated.x + STATED_COLUMN_LEAD_PT,
             (None, LegendPosition::Left) => SIDE_LEGEND_EDGE_PT + self.key_lead(),
@@ -1689,9 +1830,9 @@ impl<'a> Legend<'a> {
             _ => ((top + foot - height) / 2.0).max(top.min(h)),
         };
         for entry in self.entries.iter().take(shown) {
-            let baseline: f64 = y + self.row_pitch() / 2.0 + self.key_drop();
-            self.write_entry(out, chart, entry, x, baseline, attrs);
-            y += self.entry_height(entry);
+            let baseline: f64 = y + self.row_pitch() * squeeze / 2.0 + self.key_drop();
+            self.write_entry(out, chart, entry, (x, baseline), line, attrs);
+            y += self.entry_height(entry) * squeeze;
         }
     }
 
@@ -1705,8 +1846,8 @@ impl<'a> Legend<'a> {
         out: &mut String,
         chart: &Chart,
         entry: &LegendEntry,
-        x: f64,
-        baseline: f64,
+        (x, baseline): (f64, f64),
+        line_h: f64,
         attrs: &str,
     ) {
         let middle: f64 = baseline - self.key_drop();
@@ -1752,7 +1893,7 @@ impl<'a> Legend<'a> {
                 out,
                 (
                     x + self.key_w + self.key_gap,
-                    baseline + number as f64 * self.face.line,
+                    baseline + number as f64 * line_h,
                 ),
                 Anchor::Left,
                 entry.width,
@@ -1770,7 +1911,11 @@ impl<'a> Legend<'a> {
 /// are cut short.
 fn plan_categories(chart: &Chart, face: &Face, plot_w: f64, free_h: f64) -> CategoryPlan {
     let mut plan: CategoryPlan = arrange_categories(chart, face, plot_w);
-    if let Some(deg) = plan.turn.filter(|_| !chart.axis_details.whole_names) {
+    if chart.axis_details.whole_names {
+        let reach: f64 = free_h / 2.0 - PLOT_INSET_PT;
+        return hold_whole(chart, plan, face, plot_w, reach);
+    }
+    if let Some(deg) = plan.turn {
         let turn: f64 = deg.to_radians();
         let on_slide: bool = chart.axis_details.on_slide;
         let lean: f64 = if on_slide {
@@ -1791,15 +1936,82 @@ fn plan_categories(chart: &Chart, face: &Face, plot_w: f64, free_h: f64) -> Cate
     plan
 }
 
+/// `plan` where all its labels stand whole within `reach` below the plot, or
+/// else all of them upright, on as many lines as that takes: PowerPoint would
+/// cut them or leave some out.
+fn hold_whole(
+    chart: &Chart,
+    plan: CategoryPlan,
+    face: &Face,
+    plot_w: f64,
+    reach: f64,
+) -> CategoryPlan {
+    let texts: Vec<String> = chart
+        .categories
+        .iter()
+        .map(|category| formatted_category_axis_label(chart, category))
+        .collect();
+    // Dates left out can be read off the ones beside them.
+    let is_date: bool = date_axis_labels_shown(chart, plot_w).is_some();
+    let fits: bool = match plan.turn {
+        None => plan.lines() as f64 * face.line <= reach.max(face.line),
+        Some(deg) => {
+            let turn: f64 = deg.to_radians();
+            let across: f64 = (face.ascent + face.descent) * turn.cos().abs();
+            face.label_gap() + face.widest(&texts) * turn.sin().abs() + across <= reach
+        }
+    };
+    if fits && (is_date || plan.labels.len() >= texts.len()) {
+        return plan;
+    }
+    // At least a few letters to a line, over the plot where need be.
+    let room: f64 = reach - face.label_gap();
+    let longest: f64 = room.max(LEAST_WHOLE_LINE_EM * face.size);
+    let labels: Vec<(usize, Vec<String>)> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let mut lines: Vec<String> = flowed_lines(text, longest, face);
+            if lines.is_empty() {
+                lines.push(String::new());
+            }
+            (index, lines)
+        })
+        .collect();
+    let most: usize = labels
+        .iter()
+        .map(|(_, lines)| lines.len())
+        .max()
+        .unwrap_or(1);
+    let slot: f64 = plot_w / category_spans(chart).max(1.0);
+    CategoryPlan {
+        labels,
+        turn: Some(match plan.turn {
+            Some(deg) if deg > 0.0 => 90.0,
+            _ => -90.0,
+        }),
+        pitch: face.line.min(slot / most as f64),
+        lift: longest - room,
+    }
+}
+
 /// Cut turned labels that run past `room` below a plot whose place is stated,
 /// which cannot make way for them.
-fn cut_to_room(chart: &Chart, plan: &mut CategoryPlan, face: &Face, room: f64) {
+fn cut_to_room(chart: &Chart, plan: &mut CategoryPlan, face: &Face, plot_w: f64, room: f64) {
+    if chart.axis_details.whole_names {
+        let held = CategoryPlan {
+            labels: std::mem::take(&mut plan.labels),
+            ..*plan
+        };
+        *plan = hold_whole(chart, held, face, plot_w, room);
+        return;
+    }
     let Some(deg) = plan.turn else { return };
     let turn: f64 = deg.to_radians();
     let reach: f64 = room - face.label_gap() - (face.ascent + face.descent) * turn.cos().abs();
     let longest: f64 = reach / turn.sin().abs().max(0.01);
     // With no room for a few letters the labels are left to overrun.
-    if longest < 2.0 * face.size || chart.axis_details.whole_names {
+    if longest < 2.0 * face.size {
         return;
     }
     for line in plan.labels.iter_mut().flat_map(|(_, lines)| lines) {
@@ -1836,15 +2048,21 @@ fn shorten_at_words(text: &mut String, face: &Face, max_w: f64) {
 }
 
 /// [`side_label_lines`], or where names print whole as many lines as this one
-/// takes, wide enough for each of its words.
-fn name_lines(chart: &Chart, text: &str, max_w: f64, most: usize, face: &Face) -> Vec<String> {
+/// takes, up to `widest_w` wide where one of its words needs that.
+fn name_lines(
+    chart: &Chart,
+    text: &str,
+    (max_w, widest_w): (f64, f64),
+    most: usize,
+    face: &Face,
+) -> Vec<String> {
     if !chart.axis_details.whole_names {
         return side_label_lines(text, max_w, most, face);
     }
     let widest: f64 = (text.split_whitespace())
         .map(|word| face.width(word))
         .fold(0.0, f64::max);
-    flowed_lines(text, max_w.max(widest + 0.1), face)
+    flowed_lines(text, max_w.max((widest + 0.1).min(widest_w)), face)
 }
 
 /// The lines of a label beside the plot, at most `most` of them: what is left
@@ -1917,6 +2135,8 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
                 .map(|index| (index, vec![texts[index].clone()]))
                 .collect(),
             turn,
+            pitch: 0.0,
+            lift: 0.0,
         }
     };
     let widest: f64 = face.widest(&texts);
@@ -1926,7 +2146,16 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
     } else {
         FLAT_LABEL_GAP_EM * face.size
     };
-    if let Some(shown) = date_axis_labels_shown(chart, plot_w) {
+    // A slide breaks dates at their spaces as it does other names, where all
+    // of them show and their words fit.
+    let slot: f64 = slide_slot(chart, plot_w, band);
+    let breaks_dates: bool = on_slide
+        && chart.category_axis_label_rotation_deg.is_none()
+        && (texts.iter().flat_map(|text| text.split_whitespace()))
+            .all(|word| face.width(word) <= slot);
+    if let Some(shown) = date_axis_labels_shown(chart, plot_w)
+        && !(breaks_dates && shown.iter().all(|shown| *shown))
+    {
         let labels: Vec<(usize, Vec<String>)> = (0..texts.len())
             .filter(|index| shown.get(*index).copied().unwrap_or(true))
             .map(|index| (index, vec![texts[index].clone()]))
@@ -1945,7 +2174,12 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
             }
             None => Some(-90.0),
         };
-        return CategoryPlan { labels, turn };
+        return CategoryPlan {
+            labels,
+            turn,
+            pitch: 0.0,
+            lift: 0.0,
+        };
     }
     let bands =
         |extent: f64| -> usize { ((extent / band - 1e-9).ceil().max(1.0) as usize).min(count) };
@@ -1960,12 +2194,7 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
         );
     }
     let step: usize = stated_step.unwrap_or(1);
-    let band: f64 = if chart.axis_details.on_slide && points_on_ticks(chart) {
-        // The end labels have half a slot inside the plot.
-        plot_w / (count as f64 - 0.5)
-    } else {
-        band
-    };
+    let band: f64 = slot;
     let room: f64 = band * step as f64;
     if widest <= room {
         return one_line(step, None);
@@ -1988,6 +2217,8 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
                 })
                 .collect(),
             turn: None,
+            pitch: 0.0,
+            lift: 0.0,
         };
     }
     // Under outer levels the labels no line holds stand upright.
@@ -2023,6 +2254,16 @@ fn arrange_categories(chart: &Chart, face: &Face, plot_w: f64) -> CategoryPlan {
     }
 }
 
+/// The room of one level label, of slots `band` wide.
+fn slide_slot(chart: &Chart, plot_w: f64, band: f64) -> f64 {
+    if chart.axis_details.on_slide && points_on_ticks(chart) {
+        // The end labels have half a slot inside the plot.
+        plot_w / (chart.categories.len() as f64 - 0.5)
+    } else {
+        band
+    }
+}
+
 /// How many slots of a bar chart share a label: slots shorter than a line show
 /// every other label, or fewer.
 fn side_label_step(details: &crate::ir::ChartAxisDetails, face: &Face, slot: f64) -> usize {
@@ -2038,7 +2279,24 @@ fn points_on_ticks(chart: &Chart) -> bool {
     chart.axis_details.category_points_on_ticks
         && chart.data_table.is_none()
         && chart.categories.len() >= 2
-        && !matches!(chart.chart_type, ChartType::Bar | ChartType::Column)
+        && match chart.chart_type {
+            ChartType::Bar => false,
+            // Columns read against the other axis are cut at the plot's sides.
+            ChartType::Column => {
+                let mut first_axis = (chart.series.iter())
+                    .filter(|series| series.value_axis == ChartValueAxisRole::Primary)
+                    .peekable();
+                chart.axis_details.on_slide
+                    && first_axis.peek().is_some()
+                    && first_axis.all(|series| {
+                        matches!(
+                            chart.plot_type_of(series),
+                            ChartType::Line | ChartType::Area
+                        )
+                    })
+            }
+            _ => true,
+        }
 }
 
 /// How many category bands the plot is divided into.
@@ -2070,9 +2328,7 @@ fn category_band(chart: &Chart, plan: &CategoryPlan, face: &Face) -> f64 {
                 .map(|(_, lines)| face.widest_seated(chart, lines))
                 .fold(0.0, f64::max);
             let turn: f64 = deg.to_radians();
-            LABEL_EDGE_PT
-                + face.label_gap()
-                + widest * turn.sin().abs()
+            LABEL_EDGE_PT + face.label_gap() + widest * turn.sin().abs() - plan.lift
                 + (face.ascent + face.descent) * turn.cos().abs()
         }
     }
@@ -2152,10 +2408,6 @@ fn write_category_labels(
             } else {
                 deg
             };
-            let label: &str = &lines[0];
-            if label.is_empty() {
-                continue;
-            }
             // Text read upwards ends at the axis, text read downwards starts
             // there; both centre on their category.
             let edge: f64 = if on_top {
@@ -2169,29 +2421,39 @@ fn write_category_labels(
                 Anchor::Left
             };
             let turn: f64 = deg.to_radians();
-            let seat: f64 = face.seat();
-            // PowerPoint seats a cut label by what is left of its words: the
-            // dots reach past where the label would end.
-            let hang: f64 = if chart.axis_details.on_slide
-                && matches!(anchor, Anchor::Right)
-                && label.ends_with('…')
-            {
-                face.width("…")
-            } else {
-                0.0
-            };
-            write_turned_text(
-                out,
-                (
-                    x - seat * turn.sin() + hang * turn.cos(),
-                    edge + (face.ascent * turn.cos().abs()).min(face.ascent) + hang * turn.sin(),
-                ),
-                deg,
-                anchor,
-                (face.width(label), face.size),
-                &attrs,
-                &escape_category_axis_label(label),
-            );
+            let middle: f64 = lines.len().saturating_sub(1) as f64 / 2.0;
+            for (number, label) in lines.iter().enumerate() {
+                if label.is_empty() {
+                    continue;
+                }
+                // The next line of text read upwards stands to its right.
+                let aside: f64 = (number as f64 - middle) * plan.pitch;
+                let seat: f64 = face.seat();
+                // PowerPoint seats a cut label by what is left of its words: the
+                // dots reach past where the label would end.
+                let hang: f64 = if chart.axis_details.on_slide
+                    && matches!(anchor, Anchor::Right)
+                    && label.ends_with('…')
+                {
+                    face.width("…")
+                } else {
+                    0.0
+                };
+                write_turned_text(
+                    out,
+                    (
+                        x - (seat + aside) * turn.sin() + hang * turn.cos(),
+                        edge - plan.lift
+                            + (face.ascent * turn.cos().abs()).min(face.ascent)
+                            + hang * turn.sin(),
+                    ),
+                    deg,
+                    anchor,
+                    (face.width(label), face.size),
+                    &attrs,
+                    &escape_category_axis_label(label),
+                );
+            }
             continue;
         }
         for (number, line) in lines.iter().enumerate() {
@@ -2375,7 +2637,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         details
             .secondary_value_title
             .as_deref()
-            .filter(|_| secondary_drawn.is_some())
+            .filter(|_| secondary_drawn.is_some() || details.secondary_value_title_alone)
             // The title of a 3-D chart's depth axis stands there too.
             .or(details.series_axis_title.as_deref()),
         &details.typefaces.secondary_value_title,
@@ -2472,8 +2734,15 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         posed.reversed = pose.value_reversed;
         side_seat(posed).beyond
     };
+    // PowerPoint keeps the title at the axis that stands in for a deleted
+    // one, wherever its labels are.
+    let title_on_right: bool = if details.secondary_value_title_alone && !horizontal {
+        pose.category_reversed != (pose.value_crossing == ChartAxisCrossing::Maximum)
+    } else {
+        on_right
+    };
     // A second value axis takes the other side.
-    let (left_title, right_title) = if on_right {
+    let (left_title, right_title) = if title_on_right {
         (&secondary_title, side_title)
     } else {
         (side_title, &secondary_title)
@@ -2662,6 +2931,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         usize::MAX
     };
+    let crowded_room: f64 = frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT;
     // What the names beside a stated plot take where they may be `room` wide.
     let names_run = |room: f64| -> f64 {
         if !(details.on_slide && horizontal && stated.is_some() && left_labels) {
@@ -2670,13 +2940,12 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         let widest: f64 = left_texts
             .iter()
             .map(|text| {
-                let lines = name_lines(chart, text, room, side_lines, left_face);
+                let lines = name_lines(chart, text, (room, crowded_room), side_lines, left_face);
                 left_face.widest_seated(chart, &lines)
             })
             .fold(0.0, f64::max);
         widest + left_face.clearance() + STATED_SIDE_LABEL_EDGE_PT
     };
-    let crowded_room: f64 = frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT;
     let (names_beside, automatic_names): (f64, f64) =
         (names_run(crowded_room), names_run(automatic_side_room));
     // From the chart's edge to the line the names stand at.
@@ -2729,7 +2998,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .map(|text| {
             if horizontal {
-                name_lines(chart, text, side_room, side_lines, left_face)
+                name_lines(
+                    chart,
+                    text,
+                    (side_room, crowded_room),
+                    side_lines,
+                    left_face,
+                )
             } else {
                 vec![text.clone()]
             }
@@ -2949,6 +3224,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             chart,
             plan,
             &category_face,
+            stated.w,
             frame_h - band_b - stated.bottom(),
         );
     }
@@ -3179,10 +3455,20 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     if horizontal && category_labels {
         let attrs: String = chart_category_text_attrs(chart);
         let axis_x: f64 = plot.x + seat.at * plot.w;
-        let step: usize = side_label_step(details, &category_face, canvas.band());
+        let step: usize = if details.whole_names {
+            1
+        } else {
+            side_label_step(details, &category_face, canvas.band())
+        };
         for (index, lines) in left_lines.iter().enumerate().step_by(step) {
             let block_w: f64 = category_face.widest_seated(chart, lines);
-            let above: f64 = lines.len().saturating_sub(1) as f64 * category_face.line / 2.0;
+            // Whole names share their slots, one over another if need be.
+            let pitch: f64 = if details.whole_names {
+                (category_face.line).min(canvas.band() / lines.len().max(1) as f64)
+            } else {
+                category_face.line
+            };
+            let above: f64 = lines.len().saturating_sub(1) as f64 * pitch / 2.0;
             let (axis_x, middle): (f64, f64) = match &scene {
                 Some(scene) => scene.category_place(index, value_scale_primary.zero_fraction()),
                 None => (axis_x, canvas.category_y(index)),
@@ -3197,8 +3483,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                         } else {
                             axis_x - category_face.clearance() - block_w / 2.0 + hang / 2.0
                         },
-                        middle + beside_axis(&category_face) - above
-                            + number as f64 * category_face.line,
+                        middle + beside_axis(&category_face) - above + number as f64 * pitch,
                     ),
                     Anchor::Center,
                     category_face.width(line),
@@ -3875,6 +4160,11 @@ impl Canvas<'_> {
             })
             .map_or(self.chart.bar_band_layout, |group| group.layout);
         let bars: BandBars = band_bars(band, slots.len(), layout);
+        let start: f64 = if points_on_ticks(self.chart) {
+            index as f64 - 0.5
+        } else {
+            index as f64
+        };
         slots
             .into_iter()
             .enumerate()
@@ -3884,7 +4174,7 @@ impl Canvas<'_> {
                 let (base, end): (f64, f64) =
                     (scale.raw_fraction(span.base), scale.raw_fraction(span.end));
                 let (near, far): (f64, f64) = (base.min(end), base.max(end));
-                let across: f64 = index as f64 * band + bars.lead + slot as f64 * bars.step;
+                let across: f64 = start * band + bars.lead + slot as f64 * bars.step;
                 let reversed: bool = self.chart.axis_details.pose.category_reversed;
                 let rect: Plot = if self.horizontal {
                     Plot {
@@ -4706,5 +4996,22 @@ mod tests {
         let mut whole = label.clone();
         shorten(&mut whole, &face, 10_000.0);
         assert_eq!(whole, label);
+    }
+
+    /// A face without ideographs has them from one that sets them an em wide,
+    /// and their half-width forms half of one.
+    #[test]
+    fn ideographs_a_face_lacks_are_an_em_wide() {
+        let face = Face::new(Some("Calibri"), false, 10.0);
+        let latin = face.width("AB");
+        for (text, ems) in [
+            ("\u{65e5}\u{672c}", 2.0),
+            ("\u{ff21}\u{ff22}", 2.0),
+            ("\u{f900}", 1.0),
+            ("\u{ff76}\u{ff85}", 1.0),
+        ] {
+            let width = face.width(&format!("A{text}B"));
+            assert!((width - latin - ems * 10.0).abs() < 1e-6, "{text}: {width}");
+        }
     }
 }

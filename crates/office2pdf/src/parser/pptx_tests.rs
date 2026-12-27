@@ -628,3 +628,6 @@ fn test_presentation_without_language_has_none() {
 
 #[path = "pptx_hostile_tests.rs"]
 mod hostile_tests;
+
+#[path = "pptx_text_effects_tests.rs"]
+mod text_effects_tests;

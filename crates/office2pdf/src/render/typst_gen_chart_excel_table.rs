@@ -203,7 +203,13 @@ impl<'a> DataTable<'a> {
                     return name_lines(
                         chart,
                         &formatted_category_axis_label(chart, category),
-                        (band - SLIDE_HEADER_CLEARANCE_PT).max(self.face.size / 2.0),
+                        {
+                            let room: f64 = band - SLIDE_HEADER_CLEARANCE_PT;
+                            (
+                                room.max(self.face.size / 2.0),
+                                (1.5 * band).max(8.0 * self.face.size),
+                            )
+                        },
                         most,
                         &self.face,
                     );
@@ -305,8 +311,14 @@ impl<'a> DataTable<'a> {
             row_top += self.height_of(row);
             let entry: &LegendEntry = &row.legend.entries[0];
             if self.draws(self.table.keys) {
-                row.legend
-                    .write_entry(out, chart, entry, left + self.key_lead, baseline, &attrs);
+                row.legend.write_entry(
+                    out,
+                    chart,
+                    entry,
+                    (left + self.key_lead, baseline),
+                    face.line,
+                    &attrs,
+                );
             } else if row.name.is_empty() {
                 set(
                     out,

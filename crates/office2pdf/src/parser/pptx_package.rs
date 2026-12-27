@@ -396,6 +396,11 @@ pub(super) fn load_chart_data<R: Read + std::io::Seek>(
             chart.ex_plot = ex_plot;
             theme_fonts.resolve_chart_text_fonts(&mut chart);
             super::charts::apply_slide_details(&mut chart, &chart_xml, absent_is_true);
+            if chart.ex_plot.is_none()
+                && let Some(style) = crate::parser::chart_style::related_style(archive, &chart_path)
+            {
+                super::charts::apply_style_title(&mut chart, &style, &scheme);
+            }
             super::charts::apply_style_look(&mut chart, &chart_xml, !absent_is_true, &theme, &map);
             // The shapes the chart's own drawing part lays over it, which the
             // chart XML can only name through a relationship (issue #1186).
@@ -494,6 +499,23 @@ pub(super) fn parse_presentation_xml(xml: &str) -> Result<(PageSize, Vec<String>
     }
 
     Ok((slide_size, slide_rids))
+}
+
+/// The number the deck gives its first slide (`firstSlideNum`), which slide
+/// number fields count from.
+pub(super) fn first_slide_number(xml: &str) -> u32 {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(root) | Event::Empty(root)) => {
+                return get_attr_str(&root, b"firstSlideNum")
+                    .and_then(|number| number.trim().parse().ok())
+                    .unwrap_or(1);
+            }
+            Ok(Event::Eof) | Err(_) => return 1,
+            _ => {}
+        }
+    }
 }
 
 /// PowerPoint prints at 600 dots an inch and makes its pages whole dots.

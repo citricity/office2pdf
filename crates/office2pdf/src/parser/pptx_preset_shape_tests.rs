@@ -1007,3 +1007,40 @@ fn an_arrow_taller_than_long_keeps_its_shaft_a_share_of_its_height() {
     assert_eq!(vertices[0], (0.0, 0.25));
     assert_eq!(vertices[1], (0.5, 0.25));
 }
+
+/// A shape without width or height has corners that are numbers.
+#[test]
+fn a_preset_without_extent_has_real_corners() {
+    for preset in [
+        "homePlate",
+        "chevron",
+        "rightArrow",
+        "leftArrow",
+        "upArrow",
+        "downArrow",
+        "pie",
+        "wedgeRectCallout",
+        "wedgeRoundRectCallout",
+        "bracePair",
+    ] {
+        for (width, height) in [(0.0, 0.0), (0.0, 50.0), (50.0, 0.0)] {
+            let kind = prst_to_shape_kind(
+                preset,
+                width,
+                height,
+                false,
+                false,
+                ArrowHead::None,
+                ArrowHead::None,
+                &[],
+            );
+            let ShapeKind::Polygon { vertices } = as_polygon(&kind) else {
+                continue;
+            };
+            assert!(
+                vertices.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
+                "{preset} {width}x{height}: {vertices:?}"
+            );
+        }
+    }
+}

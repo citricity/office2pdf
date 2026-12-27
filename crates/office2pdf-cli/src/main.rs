@@ -163,7 +163,7 @@ struct Cli {
     #[arg(long)]
     include_hidden_slides: bool,
 
-    /// Print PPTX objects hidden in the Selection Pane or without a position, text cut off by its box, and chart names whole; default: omitted, as PowerPoint exports
+    /// Print PPTX objects hidden in the Selection Pane or without a position, text cut off by its box, SmartArt items its layout leaves out, and chart names whole; default: omitted, as PowerPoint exports
     #[arg(long)]
     include_hidden_objects: bool,
 
@@ -180,6 +180,10 @@ struct Cli {
     /// Print bent PPTX WordArt as ordinary straight text; default: bent, as PowerPoint exports
     #[arg(long)]
     straighten_wordart: bool,
+
+    /// Print text without shadows, glows, reflections, bevels and other effects that copy its shape as a picture, so that it can be searched and redacted. Warns of pages where some text still cannot be seen: transparent, covered, or hard to tell from the colour behind it. Not covered: words inside pictures and the effects of those pictures. Word and Excel files print no text effects, but get the warnings too; default: with them, as PowerPoint exports
+    #[arg(long)]
+    disable_text_effects: bool,
 
     /// Print PPTX glows and soft shadows in the colours the file states; default: red and blue exchanged, as PowerPoint exports
     #[arg(long)]
@@ -461,6 +465,7 @@ fn build_convert_options(
         include_hidden_objects: cli.include_hidden_objects,
         shrink_overflowing_text: cli.shrink_overflowing_text,
         straighten_wordart: cli.straighten_wordart,
+        disable_text_effects: cli.disable_text_effects,
         true_effect_colors: cli.true_effect_colors,
         slide_date: cli.slide_date.unwrap_or_else(|| {
             default_slide_date(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())
