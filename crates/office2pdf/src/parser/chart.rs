@@ -5447,6 +5447,10 @@ pub(crate) fn scan_chart_references(xml: &str) -> Vec<ChartReference> {
                     depth_in_body += 1;
                 }
 
+                // Each drawing states its own size.
+                if matches!(name, b"inline" | b"anchor") {
+                    extent = None;
+                }
                 if name == b"graphicData" {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"uri"

@@ -8,7 +8,8 @@ use super::*;
 /// How wide a word of a name that prints whole may be before it is broken, in
 /// ems: more than an email address takes.
 const WHOLE_WORD_EM: f64 = 25.0;
-/// The most of a chart its data table takes where names print whole.
+/// The largest share of the chart's height that its data table may take where
+/// names print whole.
 const WHOLE_TABLE_SHARE: f64 = 0.75;
 /// Between the chart area's edge, or the band below, and the table: under a
 /// vertical plot, and to its left.

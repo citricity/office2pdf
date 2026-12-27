@@ -499,3 +499,31 @@ fn a_word_charts_names_print_whole_inside_it() {
     assert!(!source.contains("width: 300pt, height: 200pt"));
     assert!(across.iter().any(|x| *x > 600.0), "{across:?}");
 }
+
+/// A chart whose drawing states no size does not take that of the drawing
+/// before it.
+#[test]
+fn a_chart_takes_no_other_drawings_size() {
+    let drawing = |extent: &str, id: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline>{extent}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="{id}"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    let xml: String = format!(
+        "<w:document><w:body>{}{}</w:body></w:document>",
+        drawing(r#"<wp:extent cx="1270000" cy="635000"/>"#, "rId1"),
+        drawing("", "rId2")
+    );
+    let sizes: Vec<(String, Option<(f64, f64)>)> =
+        crate::parser::chart::scan_chart_references(&xml)
+            .into_iter()
+            .map(|(_, id, size)| (id, size))
+            .collect();
+    assert_eq!(
+        sizes,
+        [
+            ("rId1".to_string(), Some((100.0, 50.0))),
+            ("rId2".to_string(), None)
+        ]
+    );
+}
