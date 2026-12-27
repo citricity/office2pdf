@@ -49,6 +49,37 @@ const VALUE_LABELS_PT: f64 = 6.0;
 
 type Point = [f64; 3];
 
+/// What a level category label keeps clear of its slot under a 3-D plot on a
+/// slide.
+const LABEL_CLEARANCE_PT: f64 = 5.25;
+/// How wide PowerPoint takes the category labels' slots for, all together,
+/// along an edge `edge` long: a share of it for each label, also where the
+/// points stand on the ticks and the first and last have half a slot.
+pub(super) fn label_run(chart: &Chart, edge: f64) -> f64 {
+    let slot: f64 = edge / chart.categories.len().max(1) as f64;
+    (slot - LABEL_CLEARANCE_PT) * category_spans(chart).max(1.0)
+}
+
+/// How much wider PowerPoint draws a 3-D plot's gridlines than they state.
+const SLIDE_GRIDLINE_SCALE: f64 = 1.9;
+
+/// The stroke of a gridline on the walls.
+fn wall_stroke(line: ChartLine, on_slide: bool) -> Option<String> {
+    let scaled: ChartLine = match line {
+        ChartLine::Explicit {
+            width_pt: Some(width),
+            color,
+            alpha,
+        } if on_slide => ChartLine::Explicit {
+            width_pt: Some(width * SLIDE_GRIDLINE_SCALE),
+            color,
+            alpha,
+        },
+        other => other,
+    };
+    chart_chrome_stroke(scaled)
+}
+
 /// The view `chart` is drawn in here, if it is.
 pub(super) fn view_of(chart: &Chart) -> Option<ChartView3d> {
     let details: &crate::ir::ChartAxisDetails = &chart.axis_details;
@@ -287,6 +318,13 @@ impl<'a> Scene<'a> {
         self.scale * self.size[usize::from(!self.horizontal)] - labels
     }
 
+    /// [`label_run`] of the box's front edge.
+    pub(super) fn label_run(&self) -> f64 {
+        let [w, h, _] = self.size;
+        let (from, to) = (self.page([0.0, h, 0.0]), self.page([w, h, 0.0]));
+        label_run(self.chart, (to.0 - from.0).abs())
+    }
+
     fn page(&self, [x, y, z]: Point) -> (f64, f64) {
         let (elevation, turn): (f64, f64) = (
             self.view.elevation_deg.to_radians(),
@@ -413,7 +451,10 @@ impl<'a> Scene<'a> {
         let [w, h, d] = self.size;
         let up = |y: f64| [[0.0, y, 0.0], [0.0, y, d], [w, y, d]];
         let across = |x: f64| [[x, h, 0.0], [x, h, d], [x, 0.0, d]];
-        if let Some(stroke) = details.category_gridline.and_then(chart_chrome_stroke) {
+        if let Some(stroke) = details
+            .category_gridline
+            .and_then(|line| wall_stroke(line, details.on_slide))
+        {
             let count: usize = category_spans(self.chart) as usize;
             for boundary in 0..=count {
                 let share: f64 = boundary as f64 / count.max(1) as f64;
@@ -424,7 +465,10 @@ impl<'a> Scene<'a> {
                 }
             }
         }
-        if let Some(stroke) = details.value_gridline.and_then(chart_chrome_stroke) {
+        if let Some(stroke) = details
+            .value_gridline
+            .and_then(|line| wall_stroke(line, details.on_slide))
+        {
             for tick in scale.ticks() {
                 let share: f64 = scale.fraction(tick);
                 if self.horizontal {

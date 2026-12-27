@@ -13,10 +13,21 @@ const LABEL_GAP_EM: f64 = 0.285;
 const LABEL_RISE_EM: f64 = 0.275;
 const LABEL_TOP_LIFT_EM: f64 = 0.656;
 const LABEL_FOOT_DROP_EM: f64 = 1.22;
+/// How wide a category label may grow before it wraps, from the width the
+/// rings and their labels share.
+const LABEL_ROOM: (f64, f64) = (0.25, 5.8);
+/// The lines of all labels, one above the other, fill at most this share of
+/// the height; every label has two in any case.
+const LABEL_STACK_SHARE: f64 = 1.5;
+const LEAST_LABEL_LINES: usize = 2;
 /// The value labels end this far left of the middle, and stand on baselines
 /// this far under their rings, in ems.
 const VALUE_GAP_EM: f64 = 1.01;
 const VALUE_DROP_EM: f64 = 0.342;
+/// The radius that `n` rings need is this many times `n`, and this much more,
+/// in ems of the value labels: nine fit 8.5, five 4.16 but not 3.9.
+const RING_UNITS: (f64, f64) = (1.09, -1.35);
+const RING_LEAST_PT: f64 = 11.97;
 /// From a point to the middle of its label, as a share of the rings' radius.
 const POINT_LABEL_SHARE: f64 = 0.2;
 /// Categories a radar draws spokes for.
@@ -78,11 +89,29 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let area: Plot =
         stated_plot_rect(chart, Some(frame), 0.0).map_or(room, |(x, y, w, h)| Plot { x, y, w, h });
     let size: f64 = category_face.size;
+    let most_lines: usize = (LABEL_STACK_SHARE * area.h
+        / (spokes.max(1) as f64 * category_face.line))
+        .max(LEAST_LABEL_LINES as f64) as usize;
+    let label_w: f64 = (LABEL_ROOM.0 * area.w - LABEL_ROOM.1).max(size);
+    let texts: Vec<Vec<String>> = texts
+        .iter()
+        .map(|text| name_lines(chart, text, label_w, most_lines, &category_face))
+        .collect();
+    let widest: f64 = (texts.iter())
+        .map(|lines| category_face.widest(lines))
+        .fold(0.0, f64::max);
     let radius: f64 = if chart.plot_area_layout.is_some() {
         area.w.min(area.h) / 2.0
     } else if labelled {
-        let above: f64 = category_face.line + STACK_CLEARANCE.0 + STACK_CLEARANCE.1 * size;
-        let beside: f64 = category_face.widest(&texts) + SIDE_CLEARANCE.0 + SIDE_CLEARANCE.1 * size;
+        // Wrapped labels take the height of one line more, however many
+        // they have.
+        let lines: f64 = if texts.iter().any(|lines| lines.len() > 1) {
+            2.0
+        } else {
+            1.0
+        };
+        let above: f64 = lines * category_face.line + STACK_CLEARANCE.0 + STACK_CLEARANCE.1 * size;
+        let beside: f64 = widest + SIDE_CLEARANCE.0 + SIDE_CLEARANCE.1 * size;
         (area.h / 2.0 - above).min(area.w / 2.0 - beside)
     } else {
         area.w.min(area.h) / 2.0 - PLOT_INSET_PT
@@ -90,12 +119,19 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     .max(MIN_PLOT_PT / 2.0);
     let centre: (f64, f64) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
     // The outermost ring may carry the largest value itself.
-    let scale: ValueScale = value_scale(
-        &three_d::without_headroom(chart.clone()),
-        ChartValueAxisRole::Primary,
-        area.h / 2.0,
-        false,
-    );
+    // Smaller labels than 12pt ones leave no room for more rings. The axis
+    // also takes the unit of an upright one half as long as the plot area.
+    let ring_scale: f64 = (RING_LEAST_PT / value_face.size.max(1.0)).max(1.0);
+    let ring_units: (f64, f64) = (ring_scale * RING_UNITS.0, ring_scale * RING_UNITS.1);
+    let bare: Chart = three_d::without_headroom(chart.clone());
+    let role = ChartValueAxisRole::Primary;
+    let scale: ValueScale = [
+        value_scale_in(&bare, role, radius, false, ring_units),
+        value_scale(&bare, role, area.h / 2.0, false),
+    ]
+    .into_iter()
+    .min_by_key(|scale| scale.ticks().len())
+    .unwrap_or_else(|| value_scale(&bare, role, radius, false));
     let turn = |index: usize| -> f64 { index as f64 / spokes as f64 * std::f64::consts::TAU };
     let place = |index: usize, share: f64| -> (f64, f64) {
         // A value that is not a number sits at the centre.
@@ -213,11 +249,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     if labelled {
         let attrs: String = chart_category_text_attrs(chart);
-        for (index, text) in texts
-            .iter()
-            .enumerate()
-            .filter(|(_, text)| !text.is_empty())
-        {
+        for (index, lines) in texts.iter().enumerate() {
             let (x, y): (f64, f64) = place(index, 1.0);
             let (across, up): (f64, f64) = (turn(index).sin(), turn(index).cos());
             let (anchor, drop): (Anchor, f64) = if across.abs() > 1e-6 {
@@ -234,15 +266,37 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             } else {
                 (Anchor::Center, LABEL_FOOT_DROP_EM)
             };
-            write_text(
-                out,
-                (x + LABEL_GAP_EM * across * size, y + drop * size),
-                anchor,
-                category_face.width(text),
-                size,
-                &attrs,
-                &escape_category_axis_label(text),
+            // The lines stand centred on each other: over the topmost spoke,
+            // under the lowest, and level with any other.
+            let (more, half_w): (f64, f64) = (
+                lines.len().saturating_sub(1) as f64 * category_face.line,
+                category_face.widest(lines) / 2.0,
             );
+            let (lead, shift): (f64, f64) = match anchor {
+                Anchor::Left => (more / 2.0, half_w),
+                Anchor::Right => (more / 2.0, -half_w),
+                Anchor::Center if up > 0.0 => (more, 0.0),
+                Anchor::Center => (0.0, 0.0),
+            };
+            let first: (f64, f64) = (
+                x + LABEL_GAP_EM * across * size + shift,
+                y + drop * size - lead,
+            );
+            for (number, line) in lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| !line.is_empty())
+            {
+                write_text(
+                    out,
+                    (first.0, first.1 + number as f64 * category_face.line),
+                    Anchor::Center,
+                    category_face.width(line),
+                    size,
+                    &attrs,
+                    &escape_category_axis_label(line),
+                );
+            }
         }
     }
     if !chart.value_axis_deleted && !details.value_labels_hidden {

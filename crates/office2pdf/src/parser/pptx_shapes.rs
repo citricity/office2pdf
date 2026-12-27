@@ -1,6 +1,7 @@
 use super::custom_geometry::append_sampled_arc;
 use super::effects::{read_effects, wrap_group_in_effects};
 use super::group_frame::GroupFrame;
+use super::placeholders::PlaceholderGeometryMap;
 use super::*;
 use crate::ir::{Effects, LineEnd, LineEndKind, Subpath};
 
@@ -66,6 +67,7 @@ pub(super) fn parse_group_shape<'a>(
     reader: &mut Reader<&[u8]>,
     xml: &str,
     ctx: &SlideParseContext<'a>,
+    placeholder_geometry: Option<&PlaceholderGeometryMap>,
 ) -> Result<(Vec<FixedElement>, Vec<ConvertWarning>), ConvertError> {
     let mut frame = GroupFrame::default();
     let mut hidden: bool = false;
@@ -221,8 +223,14 @@ pub(super) fn parse_group_shape<'a>(
                         groups: &groups,
                         ..*ctx
                     };
-                    let parsed =
-                        super::slides::parse_slide_xml_inner(&wrapped, &child_ctx, false, None)?;
+                    // Placeholders in a layout's group are shapes to PowerPoint,
+                    // which prints them with their prompts.
+                    let parsed = super::slides::parse_slide_xml_inner(
+                        &wrapped,
+                        &child_ctx,
+                        false,
+                        placeholder_geometry,
+                    )?;
                     let elements: Vec<FixedElement> = if ctx.choices.not_powerpoint {
                         parsed.elements
                     } else {
@@ -246,7 +254,7 @@ pub(super) fn parse_group_shape<'a>(
 /// only lose its precision on the way back to EMU.
 fn emu_pair(element: &quick_xml::events::BytesStart, first: &[u8], second: &[u8]) -> (f64, f64) {
     const LIMIT: i64 = 1 << 40;
-    let read = |key: &[u8]| get_attr_i64(element, key).unwrap_or(0).clamp(-LIMIT, LIMIT) as f64;
+    let read = |key: &[u8]| get_attr_emu(element, key).unwrap_or(0).clamp(-LIMIT, LIMIT) as f64;
     (read(first), read(second))
 }
 

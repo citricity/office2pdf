@@ -2,6 +2,7 @@
 //! for itself, and the paints, outlines and shadows its `c:style` picks from
 //! that theme.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 
@@ -17,8 +18,8 @@ use super::theme::{
     resolve_fill_ref, resolve_scheme_color, resolve_theme_line_color,
 };
 use crate::ir::{
-    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartLine, ChartMarkLook,
-    ChartStyleLook, Color, GradientFill,
+    Chart, ChartAreaFill, ChartAreaGradient, ChartAreaOutline, ChartGrouping, ChartLine,
+    ChartMarkLook, ChartStyleLook, ChartType, ChartValueAxisRole, Color, GradientFill, Shadow,
 };
 
 /// The weight of an automatic series line in weights of the theme's first
@@ -145,7 +146,7 @@ pub(super) fn apply_style_look(
     }
     color_series_by_index(chart, chart_xml, style);
     let palette: Vec<Color> = crate::render::typst_gen::automatic_chart_palette(chart);
-    let marks: Vec<ChartMarkLook> = palette
+    let marks: Arc<[ChartMarkLook]> = palette
         .into_iter()
         .map(|color| ChartMarkLook {
             color,
@@ -178,8 +179,21 @@ pub(super) fn apply_style_look(
                 },
         ),
     });
-    for series in &mut chart.series {
-        series.style_look = Some(look.clone());
+    // A scatter family laid over the chart is kept apart from its series.
+    let (apart_at, apart): (usize, usize) = (chart.axis_details.xy_group.as_ref())
+        .map_or((usize::MAX, 0), |group| (group.at, group.series.len()));
+    let own_shadows: HashMap<usize, Option<Shadow>> =
+        own_shadows(chart_xml, chart.series.len() + apart, theme, map);
+    for (series_index, series) in chart.series.iter_mut().enumerate() {
+        let place: usize = series_index + if series_index < apart_at { 0 } else { apart };
+        series.style_look = Some(match own_shadows.get(&place) {
+            Some(own) => Arc::new(ChartStyleLook {
+                shadow: own.clone(),
+                marks: look.marks.clone(),
+                line_pt: look.line_pt,
+            }),
+            None => look.clone(),
+        });
         if shaded {
             // Only plain automatic fills turn white below the axis.
             series.invert_if_negative.get_or_insert(false);
@@ -204,6 +218,62 @@ pub(super) fn apply_style_look(
     };
     apply_style_chrome(chart, style, &lines, light);
     apply_theme_line_width(chart, theme_line_pt);
+}
+
+/// The shadow each of the chart's `count` series states for its marks, by its
+/// place in the file. One that states a list of effects without a shadow has
+/// none, whatever the chart's style gives the others.
+fn own_shadows(
+    chart_xml: &str,
+    count: usize,
+    theme: &ThemeData,
+    map: &ColorMapData,
+) -> HashMap<usize, Option<Shadow>> {
+    let mut found: HashMap<usize, Option<Shadow>> = HashMap::new();
+    if !chart_xml.contains("effectLst") {
+        return found;
+    }
+    let mut reader = Reader::from_str(chart_xml);
+    let mut seen: usize = 0;
+    // How deep the reader stands in a series, and whether in its own shape
+    // properties.
+    let mut depth: usize = 0;
+    let mut in_shape: bool = false;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(ref e) => match (depth, e.local_name().as_ref()) {
+                (0, b"ser") => {
+                    seen += 1;
+                    depth = 1;
+                }
+                (0, _) => {}
+                (2, b"effectLst") if in_shape => {
+                    // Reads the list's end too.
+                    let effects = super::effects::read_effects(&mut reader, theme, map);
+                    found.insert(seen - 1, effects.unposed_shadow());
+                }
+                (_, name) => {
+                    in_shape = in_shape || (depth == 1 && name == b"spPr");
+                    depth += 1;
+                }
+            },
+            Event::Empty(ref e)
+                if in_shape && depth == 2 && e.local_name().as_ref() == b"effectLst" =>
+            {
+                found.insert(seen - 1, None);
+            }
+            Event::End(_) if depth > 0 => {
+                depth -= 1;
+                in_shape = in_shape && depth > 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if seen != count {
+        found.clear();
+    }
+    found
 }
 
 /// The automatic lines of a chart style.
@@ -526,6 +596,68 @@ fn overlays_stated(chart_xml: &str) -> (bool, bool) {
 const MAX_LEVELS: usize = 16;
 const MAX_CATEGORIES: usize = 100_000;
 
+/// Stand the bars of a group on one another as its own grouping says, where it
+/// is another than the chart's: columns side by side on one axis and stacked
+/// on the other.
+fn stack_bar_groups(chart: &mut Chart) {
+    let whole: f64 = if chart.grouping == ChartGrouping::PercentStacked {
+        100.0
+    } else {
+        1.0
+    };
+    for group in chart.axis_details.bar_groups.clone() {
+        let Some(series) = chart.series.get_mut(group.series) else {
+            continue;
+        };
+        if group.grouping == chart.grouping {
+            continue;
+        }
+        let points: usize = (series.iter().map(|entry| entry.values.len()).max()).unwrap_or(0);
+        // How high the positive and how deep the negative values stand.
+        let mut sums: Vec<(f64, f64)> = vec![(0.0, 0.0); points];
+        let shares: bool = group.grouping == ChartGrouping::PercentStacked;
+        let units: Vec<f64> = (0..points)
+            .map(|index| {
+                let total: f64 = (series.iter())
+                    .filter_map(|entry| entry.value_at_point(index))
+                    .map(f64::abs)
+                    .sum();
+                match shares {
+                    true if total > 0.0 => whole / total,
+                    true => 0.0,
+                    false => whole,
+                }
+            })
+            .collect();
+        for entry in series {
+            let mut drawn = crate::ir::ChartDrawnValues {
+                values: vec![f64::NAN; entry.values.len()],
+                units: units[..entry.values.len()].to_vec(),
+                shares,
+                bases: Vec::new(),
+            };
+            if group.grouping == ChartGrouping::Clustered {
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    *height = entry.value_at_point(index).unwrap_or(f64::NAN) * whole;
+                }
+            } else {
+                drawn.bases = vec![0.0; entry.values.len()];
+                for (index, height) in drawn.values.iter_mut().enumerate() {
+                    let Some(value) = entry.value_at_point(index) else {
+                        continue;
+                    };
+                    let (above, below) = &mut sums[index];
+                    let sum: &mut f64 = if value < 0.0 { below } else { above };
+                    drawn.bases[index] = *sum * units[index];
+                    *sum += value;
+                    *height = *sum * units[index];
+                }
+            }
+            entry.drawn = Some(drawn);
+        }
+    }
+}
+
 /// What the chart part says that the shared chart model leaves out: the
 /// levels of a multi-level category axis, and whether a radar is filled.
 pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_true: bool) {
@@ -536,10 +668,37 @@ pub(super) fn apply_slide_details(chart: &mut Chart, chart_xml: &str, absent_is_
     if absent_is_true {
         chart.axis_details.title_overlay |= !title;
         chart.axis_details.legend_overlay |= !legend;
+        // Nor is a lone series' name printed over a chart that says nothing
+        // of a title.
+        chart.auto_title_deleted |=
+            !chart.has_automatic_title && !chart_xml.contains("autoTitleDeleted");
     }
     if title_names_nothing(chart_xml) {
         chart.auto_title_deleted = true;
     }
+    if let Some(axis) = &chart.secondary_value_axis
+        && axis.deleted
+        && !chart.value_axis_deleted
+        && chart.grouping != ChartGrouping::PercentStacked
+        && (chart.series.iter())
+            .filter(|series| series.value_axis == ChartValueAxisRole::Secondary)
+            .all(|series| {
+                matches!(
+                    chart.plot_type_of(series),
+                    ChartType::Line | ChartType::Area
+                ) && (chart.grouping == ChartGrouping::Clustered
+                    || series.drawn.is_some()
+                    || *chart.plot_type_of(series) != chart.chart_type)
+            })
+    {
+        // PowerPoint reads what a deleted axis had against the one left. Bars
+        // stay a group of their own, which the layout sees to.
+        chart.secondary_value_axis = None;
+        for series in &mut chart.series {
+            series.value_axis = ChartValueAxisRole::Primary;
+        }
+    }
+    stack_bar_groups(chart);
     chart.axis_details.radar_filled = chart_xml.contains("radarStyle val=\"filled\"");
     let Some((count, mut levels)) = category_levels(chart_xml) else {
         return;

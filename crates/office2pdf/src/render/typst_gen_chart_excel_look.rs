@@ -8,6 +8,8 @@ use crate::ir::{ChartAreaGradient, ChartMarkLook, ChartSeries, ChartStyleLook, S
 /// reaches to either side of the mark's own, as a share of the blur radius.
 const LAYERS: u8 = 6;
 const EDGE_SHARE: f64 = 0.7;
+/// A series of more marks than this has them too close for shadows to show.
+const MAX_SHADED_MARKS: usize = 1_000;
 
 /// The look of `color`, where it is one the chart gave the series.
 fn look_of<'a>(series: &'a ChartSeries, color: &str) -> Option<&'a ChartMarkLook> {
@@ -47,6 +49,7 @@ fn layers(series: &ChartSeries) -> Vec<(f64, (f64, f64), String)> {
     let Some(shadow) = series
         .style_look
         .as_deref()
+        .filter(|_| series.values.len() <= MAX_SHADED_MARKS)
         .and_then(|look: &ChartStyleLook| look.shadow.as_ref())
     else {
         return Vec::new();

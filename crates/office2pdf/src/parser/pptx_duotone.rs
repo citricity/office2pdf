@@ -83,7 +83,7 @@ impl PictureTones {
             1.0 + self.contrast
         };
         let shift: f64 = 127.5 * (1.0 - slope) + 255.0 * self.bright * (1.0 + slope) / 2.0;
-        let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+        let mut picture = crate::render::load_picture(data)?.into_rgba8();
         for pixel in picture.pixels_mut() {
             if let Some(threshold) = self.threshold {
                 let white: bool = brightness(pixel.0.map(f64::from)) >= threshold * 255.0;
@@ -120,7 +120,7 @@ fn duotone(color: Color, [dark, light]: [Color; 2]) -> Color {
 
 /// Colour a bitmap by its brightness, as a PNG.
 pub(super) fn recolor(data: &[u8], colors: [Color; 2]) -> Option<Vec<u8>> {
-    let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+    let mut picture = crate::render::load_picture(data)?.into_rgba8();
     for pixel in picture.pixels_mut() {
         let [r, g, b, _] = pixel.0;
         let color: Color = duotone(Color::new(r, g, b), colors);

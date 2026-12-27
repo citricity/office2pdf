@@ -6,7 +6,7 @@ use std::fmt::Write;
 use super::dc::{DeviceContext, Matrix, Point, Rgb, apply, number};
 use super::shapes::Path;
 use crate::render::font_subst::family_chain_for_text;
-use crate::render::pdf::{font_chart_band_metrics_em, glyph_advances_em};
+use crate::render::pdf::{font_chart_band_metrics_em, font_gdi_heights, glyph_advances_em};
 
 const TA_UPDATECP: u32 = 0x1;
 const TA_RIGHT: u32 = 0x2;
@@ -27,7 +27,7 @@ const FF_MODERN: u8 = 0x30;
 /// before each character is placed on its own.
 const STEP_TOLERANCE_EM: f64 = 0.03;
 /// A record's characters past this many are left out.
-const MAX_CHARS: usize = 1 << 16;
+pub(super) const MAX_CHARS: usize = 1 << 16;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Font {
@@ -112,13 +112,86 @@ impl Font {
         families
     }
 
+    pub(super) fn line_height_em(&self) -> f64 {
+        let (ascent, descent) = self.metrics();
+        ascent + descent
+    }
+
+    /// `text` in lines of at most `most` em, broken at its spaces.
+    pub(super) fn wrap(&self, text: &[char], most: f64) -> Vec<Vec<char>> {
+        let all: String = text.iter().collect();
+        let advances = [self.face.as_str(), self.fallback()]
+            .into_iter()
+            .find_map(|face| glyph_advances_em(face, self.is_bold(), &all))
+            .filter(|advances| advances.len() == text.len());
+        let Some(advances) = advances.filter(|_| most.is_finite()) else {
+            return vec![text.to_vec()];
+        };
+        let mut lines = Vec::new();
+        let (mut start, mut width) = (0, 0.0);
+        // The last space on the line, and the line's width up to and with it.
+        let mut space: Option<(usize, f64)> = None;
+        for (at, (character, advance)) in text.iter().zip(&advances).enumerate() {
+            width += advance;
+            if *character == ' ' {
+                space = Some((at, width));
+            } else if width > most
+                && let Some((break_at, up_to)) = space.take()
+            {
+                lines.push(text[start..break_at].to_vec());
+                start = break_at + 1;
+                width -= up_to;
+            }
+        }
+        lines.push(text[start..].to_vec());
+        lines
+    }
+
     /// Ascent and descent in em, as `TEXTMETRIC` counts them.
     fn metrics(&self) -> (f64, f64) {
+        self.face_and_metrics()
+            .map_or((0.905, 0.212), |(_, metrics)| metrics)
+    }
+
+    fn face_and_metrics(&self) -> Option<(&str, (f64, f64))> {
         [self.face.as_str(), self.fallback()]
             .into_iter()
             .filter(|face| !face.is_empty())
-            .find_map(font_chart_band_metrics_em)
-            .map_or((0.905, 0.212), |(ascent, descent, _)| (ascent, descent))
+            .find_map(|face| {
+                let (ascent, descent, _) = font_chart_band_metrics_em(face)?;
+                Some((face, (ascent, descent)))
+            })
+    }
+
+    /// The em, the ascent and the descent GDI's font mapper settles on, in
+    /// logical units.
+    fn mapped_size(&self) -> (f64, f64, f64) {
+        const DEFAULT_EM: f64 = 16.0;
+        let (ascent_em, descent_em) = self.metrics();
+        let heights = self
+            .face_and_metrics()
+            .map(|(face, _)| font_gdi_heights(face, self.is_bold()))
+            .unwrap_or_default();
+        // The largest size whose cell fits, where the table goes on past it.
+        let fitting = |cell: f64| {
+            let last = (heights.iter())
+                .rposition(|own| f64::from(own.ascent) + f64::from(own.descent) <= cell)?;
+            (last + 1 < heights.len()).then(|| f64::from(heights[last].size))
+        };
+        let em = match self.height {
+            0 => DEFAULT_EM,
+            height if height < 0 => f64::from(height.unsigned_abs()),
+            height => {
+                let cell = f64::from(height);
+                fitting(cell).unwrap_or(cell / (ascent_em + descent_em).max(0.1))
+            }
+        };
+        if let Some(own) = heights.iter().find(|own| f64::from(own.size) == em) {
+            return (em, own.ascent.into(), own.descent.into());
+        }
+        // A stand-in's half of a unit may fall just short of one.
+        let whole = |share: f64| (share * em + 0.05).round();
+        (em, whole(ascent_em), whole(descent_em))
     }
 }
 
@@ -291,6 +364,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     let font = dc.state.font.clone();
     let align = dc.state.text_align;
     let mut characters: Vec<(char, Option<f64>)> = Vec::new();
+    dc.losses.is_cut_short |= record.text.len() > MAX_CHARS;
     for (index, &character) in record.text.iter().take(MAX_CHARS).enumerate() {
         let step = record
             .steps
@@ -308,12 +382,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
     }
     let text: String = characters.iter().map(|(character, _)| *character).collect();
 
-    let (ascent_em, descent_em) = font.metrics();
-    let em = match font.height {
-        0 => 16.0,
-        height if height < 0 => f64::from(height.unsigned_abs()),
-        height => f64::from(height) / (ascent_em + descent_em).max(0.1),
-    };
+    let (em, ascent, descent) = font.mapped_size();
     let [a, b, c, d, _, _] = *matrix;
     let (scale_x, scale_y) = (a.hypot(b), c.hypot(d));
     let size = em * scale_y;
@@ -351,10 +420,10 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         let [wa, wb, ..] = dc.state.world;
         wb.atan2(wa) - f64::from(font.escapement).to_radians() / 10.0
     };
-    let (sin, cos) = turn.sin_cos();
-    // The font mapper counts the ascent in whole logical units.
-    let ascent = (ascent_em * em).ceil() * scale_y;
-    let descent = (descent_em * em).ceil() * scale_y;
+    // Exact at the quarter turns, without the residue of 1e-17.
+    let whole_zero = |value: f64| if value.abs() < 1e-12 { 0.0 } else { value };
+    let (sin, cos) = (whole_zero(turn.sin()), whole_zero(turn.cos()));
+    let (ascent, descent) = (ascent * scale_y, descent * scale_y);
     let baseline = match align & TA_BASELINE {
         TA_BASELINE => 0.0,
         TA_BOTTOM => -descent,
@@ -386,7 +455,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
         ],
         &super::dc::IDENTITY,
     );
-    if dc.state.opaque_background && recorded.is_some() {
+    if dc.state.opaque_background && steps.is_some() {
         dc.fill_figure(&cell, dc.state.background);
     }
 
@@ -417,6 +486,7 @@ fn paint_characters(dc: &mut DeviceContext, record: TextRecord, matrix: &Matrix)
             (0.0, baseline, transform)
         };
         let x: Vec<String> = positions.iter().map(|x| number(x + shift_x)).collect();
+        dc.count_letters(text.len());
         dc.emit(
             bounds,
             &format!(
@@ -484,8 +554,10 @@ fn escape(value: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            // Not characters XML allows.
+            // Not characters XML allows: one would lose the whole picture,
+            // and the presentation with it.
             '\u{FFFE}' | '\u{FFFF}' => out.push('\u{FFFD}'),
+            '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' => {}
             other => out.push(other),
         }
     }

@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use typst::foundations::Bytes;
 
-use super::{in_rgb, jpeg_components, turn_to_rgb};
+use super::{cmyk_as_png, in_rgb, jpeg_components, load_picture, turn_to_rgb};
 use crate::config::PdfStandard;
+use crate::render::cmyk_profile::office_color;
 use crate::render::typst_gen::ImageAsset;
 
 /// A 16 by 16 photograph of one red, rgb(200, 40, 40), in inverted CMYK as Adobe's programs write it.
@@ -30,12 +31,18 @@ fn a_cmyk_photograph_becomes_rgb() {
     let mut images = HashMap::from([("a.jpg".to_string(), Bytes::new(red()))]);
     turn_to_rgb(&mut images);
     assert_eq!(jpeg_components(&images["a.jpg"]), Some(3));
+    let shown = load_picture(&red()).unwrap().to_rgb8();
     let picture = image::load_from_memory(&images["a.jpg"]).unwrap().to_rgb8();
-    let image::Rgb([r, g, b]) = *picture.get_pixel(8, 8);
+    let (image::Rgb([r, g, b]), image::Rgb(own)) =
+        (*picture.get_pixel(8, 8), *shown.get_pixel(8, 8));
+    // Its inks are none, 80 %, 80 % and 22 %.
+    assert_eq!(own, office_color([0, 204, 204, 55]));
     assert!(
-        r.abs_diff(200) < 12 && g.abs_diff(40) < 12 && b.abs_diff(40) < 12,
+        r.abs_diff(own[0]) < 4 && g.abs_diff(own[1]) < 4 && b.abs_diff(own[2]) < 4,
         "{r} {g} {b}"
     );
+    let png = image::load_from_memory(&cmyk_as_png(&red()).unwrap()).unwrap();
+    assert_eq!(png.to_rgb8(), shown);
 }
 
 #[test]

@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Cursor;
 
-use image::{GenericImageView, ImageFormat as RasterImageFormat};
+use super::picture_metadata::without_profile_and_orientation;
+use super::svg_guard::{self, Checked, Losses, Placed, Room};
+use image::{DynamicImage, GenericImageView, ImageFormat as RasterImageFormat};
 
 use crate::config::ConvertOptions;
 use crate::error::ConvertError;
@@ -72,6 +74,7 @@ mod pptx_text_layout;
 pub(crate) use pptx_text_layout::natural_line_shares;
 #[path = "typst_gen_printed_patterns.rs"]
 mod printed_patterns;
+pub(crate) use printed_patterns::coverage as pattern_coverage;
 #[path = "typst_gen_projection.rs"]
 mod projection;
 #[path = "typst_gen_shadow_outline.rs"]
@@ -121,6 +124,99 @@ pub struct TypstOutput {
     pub source: String,
     /// Image assets referenced by the markup.
     pub images: Vec<ImageAsset>,
+    /// What was done to SVG pictures that could not be drawn as they are.
+    pub(crate) svg_changes: Vec<SvgChange>,
+    svg_places: HashMap<String, SvgPlace>,
+}
+
+/// Where an SVG picture is shown, and what to show if it cannot be drawn.
+#[derive(Debug, Clone)]
+struct SvgPlace {
+    placed: Placed,
+    /// The sizes it is shown in.
+    sizes: std::collections::HashSet<[u64; 2]>,
+    /// The bitmap kept beside it, cropped as it is.
+    twin: Option<Box<ImageData>>,
+}
+
+/// An SVG picture that had to be changed before Typst may see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SvgChange {
+    /// Its place among the document's pictures, from 1.
+    pub(crate) picture: usize,
+    pub(crate) change: SvgChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SvgChangeKind {
+    /// Parts of it are gone.
+    Mended(Losses),
+    /// The bitmap beside it is drawn.
+    Twin,
+    LeftOut,
+}
+
+/// Make every SVG picture safe to draw: this is where all of them pass,
+/// whatever document or converter they come from.
+fn guard_svg_pictures(output: &mut TypstOutput) -> Vec<SvgChange> {
+    const NOTHING: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+    let mut changes = Vec::new();
+    let mut room = Room::default();
+    for (index, image) in output.images.iter_mut().enumerate() {
+        if !image.path.ends_with(".svg") {
+            continue;
+        }
+        let place = output.svg_places.get(&image.path);
+        let placed = place.map(|place| place.placed).unwrap_or_default();
+        let checked = svg_guard::check(&image.data, placed, &mut room, super::pdf::any_text_face);
+        let change = match checked {
+            Checked::Safe => continue,
+            Checked::Mended(data, losses) => {
+                image.data = data;
+                if losses == Losses::default() {
+                    continue;
+                }
+                SvgChangeKind::Mended(losses)
+            }
+            Checked::Refused => match place.and_then(|place| place.twin.as_deref()) {
+                Some(twin) => {
+                    let (data, format) = preprocess_image_asset(twin);
+                    let stem = image.path.trim_end_matches("svg");
+                    let path = format!("{stem}{}", format.extension());
+                    let quoted = |path: &str| format!("\"{path}\"");
+                    output.source = (output.source).replace(&quoted(&image.path), &quoted(&path));
+                    image.path = path;
+                    image.data = data;
+                    SvgChangeKind::Twin
+                }
+                None => {
+                    image.data = NOTHING.to_vec();
+                    SvgChangeKind::LeftOut
+                }
+            },
+        };
+        changes.push(SvgChange {
+            picture: index + 1,
+            change,
+        });
+    }
+    changes
+}
+
+/// Give photographs in printer's colours the profile Office turns them by.
+/// Other pictures have none, and the PDF writer heeds one for four inks only
+/// where there are four.
+fn name_cmyk_profile(output: &mut TypstOutput) {
+    const PATH: &str = "office-cmyk.icc";
+    let has_inks =
+        |image: &ImageAsset| super::cmyk_pictures::jpeg_components(&image.data) == Some(4);
+    if output.images.iter().any(has_inks) {
+        (output.source).insert_str(0, &format!("#set image(icc: \"{PATH}\");"));
+        output.images.push(ImageAsset {
+            path: PATH.to_string(),
+            data: super::cmyk_profile::office_profile().to_vec(),
+        });
+    }
 }
 
 /// Maximum nesting depth for tables-within-tables, matching the parser limit.
@@ -213,6 +309,10 @@ struct GenCtx {
     /// The pictures written so far, by the address of their bytes, each with
     /// its asset path: one placed on several pages is one asset.
     image_paths: HashMap<usize, Vec<(ImageData, String)>>,
+    /// The same by what a picture holds: each slide reads its own copy of a
+    /// logo.
+    image_paths_by_content: HashMap<u64, Vec<(ImageData, String)>>,
+    svg_places: HashMap<String, SvgPlace>,
     next_image_id: usize,
     next_text_box_id: usize,
     /// How far down its slide the middle of the text box being written is, and
@@ -437,6 +537,8 @@ impl GenCtx {
             images: Vec::new(),
             blurred_shadow_paths: HashMap::new(),
             image_paths: HashMap::new(),
+            image_paths_by_content: HashMap::new(),
+            svg_places: HashMap::new(),
             next_image_id: 0,
             next_text_box_id: 0,
             slide_text_place: (0.0, 0.0),
@@ -495,28 +597,71 @@ impl GenCtx {
     }
 
     fn add_image(&mut self, image: &ImageData) -> String {
+        let path = self.path_of_image(image);
+        if path.ends_with(".svg") {
+            let place = (self.svg_places.entry(path.clone())).or_insert_with(|| SvgPlace {
+                placed: Placed {
+                    side: 0.0,
+                    uses: 0,
+                    sizes: 0,
+                },
+                sizes: Default::default(),
+                twin: None,
+            });
+            let side = image.width.unwrap_or(0.0).max(image.height.unwrap_or(0.0)) as f32;
+            let side = if side > 0.0 {
+                side
+            } else {
+                Placed::default().side
+            };
+            place.placed.side = place.placed.side.max(side);
+            place.placed.uses += 1;
+            let size = [image.width, image.height].map(|side| side.unwrap_or(0.0).to_bits());
+            place.sizes.insert(size);
+            place.placed.sizes = place.sizes.len();
+            if let (None, Some(twin)) = (&place.twin, image.data.twin())
+                && let Some(format) = crate::parser::drawingml::validated_raster_format(twin)
+            {
+                place.twin = Some(Box::new(ImageData {
+                    crop: image.crop,
+                    ..ImageData::plain(twin.clone(), format)
+                }));
+            }
+        }
+        path
+    }
+
+    fn path_of_image(&mut self, image: &ImageData) -> String {
+        let is_same = |other: &ImageData| other.crop == image.crop && other.format == image.format;
         // Holding the picture keeps its address from being used again.
-        let known: &mut Vec<(ImageData, String)> = self
-            .image_paths
-            .entry(image.data.as_ptr() as usize)
-            .or_default();
-        if let Some((_, path)) = known.iter().find(|(other, _)| {
-            other.data.is_same(&image.data)
-                && other.crop == image.crop
-                && other.format == image.format
-        }) {
+        let address = image.data.as_ptr() as usize;
+        let copies = self.image_paths.entry(address).or_default();
+        if let Some((_, path)) =
+            (copies.iter()).find(|(other, _)| other.data.is_same(&image.data) && is_same(other))
+        {
             return path.clone();
         }
-        let (data, format) = preprocess_image_asset(image);
-        let ext = format.extension();
-        let id = self.next_image_id;
-        self.next_image_id += 1;
-        let path = format!("img-{id}.{ext}");
-        known.push((image.clone(), path.clone()));
-        self.images.push(ImageAsset {
-            path: path.clone(),
-            data,
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&image.data[..], &mut hasher);
+        let content = std::hash::Hasher::finish(&hasher);
+        let alike = self.image_paths_by_content.entry(content).or_default();
+        let known = (alike.iter())
+            // The bitmap beside it counts: it may be cut out for one alone.
+            .find(|(other, _)| other.data == image.data && is_same(other))
+            .map(|(_, path)| path.clone());
+        let path = known.unwrap_or_else(|| {
+            let (data, format) = preprocess_image_asset(image);
+            let id = self.next_image_id;
+            self.next_image_id += 1;
+            let path = format!("img-{id}.{}", format.extension());
+            alike.push((image.clone(), path.clone()));
+            self.images.push(ImageAsset {
+                path: path.clone(),
+                data,
+            });
+            path
         });
+        copies.push((image.clone(), path.clone()));
         path
     }
 
@@ -675,7 +820,7 @@ fn replace_svg_length(text: &str, name: &str, value: f64) -> String {
 
 fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     let Some(crop) = image.crop.filter(|crop| !crop.is_empty()) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
     if image.format == ImageFormat::Svg {
         return match crop_svg_view_box(&image.data, crop) {
@@ -684,14 +829,18 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
         };
     }
     let Some(raster_format) = raster_image_format(image.format) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
-    let Ok(decoded) = image::load_from_memory_with_format(&image.data, raster_format) else {
-        return (image.data.to_vec(), image.format);
+    let decoded = match raster_format {
+        RasterImageFormat::Jpeg => super::load_picture(&image.data),
+        _ => image::load_from_memory_with_format(&image.data, raster_format).ok(),
+    };
+    let Some(decoded) = decoded else {
+        return readable_by_typst(image);
     };
     let (width, height) = decoded.dimensions();
     let Some((left, top, crop_width, crop_height)) = crop_to_pixels(crop, width, height) else {
-        return (image.data.to_vec(), image.format);
+        return readable_by_typst(image);
     };
 
     let cropped = decoded.crop_imm(left, top, crop_width, crop_height);
@@ -702,8 +851,98 @@ fn preprocess_image_asset(image: &ImageData) -> (Vec<u8>, ImageFormat) {
     {
         (encoded.into_inner(), ImageFormat::Png)
     } else {
-        (image.data.to_vec(), image.format)
+        readable_by_typst(image)
     }
+}
+
+/// The picture in a format Typst reads, and as Office reads it. Typst knows no
+/// BMP and no TIFF, and one picture it cannot read loses the whole document.
+fn readable_by_typst(image: &ImageData) -> (Vec<u8>, ImageFormat) {
+    let unchanged = || {
+        let data = without_profile_and_orientation(&image.data);
+        (data.unwrap_or_else(|| image.data.to_vec()), image.format)
+    };
+    if !matches!(image.format, ImageFormat::Bmp | ImageFormat::Tiff) {
+        return unchanged();
+    }
+    let Some(decoded) = raster_image_format(image.format)
+        .and_then(|format| image::load_from_memory_with_format(&image.data, format).ok())
+    else {
+        return unchanged();
+    };
+    let decoded = if image.format == ImageFormat::Tiff && tiff_alpha_is_associated(&image.data) {
+        without_premultiplied_alpha(decoded)
+    } else {
+        decoded
+    };
+    // PNG holds no floating-point samples.
+    let decoded: DynamicImage = match decoded {
+        DynamicImage::ImageRgb32F(_) => decoded.into_rgb8().into(),
+        DynamicImage::ImageRgba32F(_) => decoded.into_rgba8().into(),
+        other => other,
+    };
+    let mut encoded = Cursor::new(Vec::new());
+    match decoded.write_to(&mut encoded, RasterImageFormat::Png) {
+        Ok(()) => (encoded.into_inner(), ImageFormat::Png),
+        Err(_) => unchanged(),
+    }
+}
+
+/// Whether a TIFF's colours are stored multiplied by its alpha: its first
+/// directory's `ExtraSamples` says so.
+fn tiff_alpha_is_associated(data: &[u8]) -> bool {
+    const EXTRA_SAMPLES: usize = 338;
+    const ASSOCIATED: usize = 1;
+    let is_little = data.starts_with(b"II");
+    let number = |at: usize, length: usize| -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(length)?)?;
+        let join = |sum: usize, byte: &u8| sum << 8 | usize::from(*byte);
+        Some(if is_little {
+            bytes.iter().rev().fold(0, join)
+        } else {
+            bytes.iter().fold(0, join)
+        })
+    };
+    let find = || {
+        let directory = number(4, 4)?;
+        (0..number(directory, 2)?)
+            .map(|index| directory + 2 + index * 12)
+            .find(|&entry| number(entry, 2) == Some(EXTRA_SAMPLES))
+            .and_then(|entry| number(entry + 8, 2))
+    };
+    find() == Some(ASSOCIATED)
+}
+
+/// The picture with its colours as they are before the alpha is applied.
+fn without_premultiplied_alpha(picture: DynamicImage) -> DynamicImage {
+    let mut picture = picture;
+    match &mut picture {
+        DynamicImage::ImageRgba8(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u16::from(*value) * 255 + u16::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(255) as u8;
+                }
+            }
+        }
+        DynamicImage::ImageRgba16(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue] {
+                    let whole = u32::from(*value) * 65_535 + u32::from(*alpha) / 2;
+                    *value = whole.checked_div((*alpha).into()).unwrap_or(0).min(65_535) as u16;
+                }
+            }
+        }
+        DynamicImage::ImageRgba32F(pixels) => {
+            for image::Rgba([red, green, blue, alpha]) in pixels.pixels_mut() {
+                for value in [red, green, blue].into_iter().filter(|_| *alpha > 0.0) {
+                    *value /= *alpha;
+                }
+            }
+        }
+        _ => {}
+    }
+    picture
 }
 
 /// Resolve the effective page size, applying paper_size and landscape overrides.
@@ -838,7 +1077,7 @@ pub(crate) fn generate_typst_with_options_and_font_context(
         Some(crate::ir::WordCompatibilityMode::Legacy)
     );
     let generated = super::font_subst::with_font_search_context(font_context, || {
-        text::with_legacy_word_justification(legacy_justification, || {
+        let mut output = text::with_legacy_word_justification(legacy_justification, || {
             let first_pass: TypstOutput =
                 text::with_rtl_shaping_exemption(false, || generate_pages(doc, options))?;
             // Whether the document shapes right-to-left is answered by the
@@ -850,7 +1089,10 @@ pub(crate) fn generate_typst_with_options_and_font_context(
                 return Ok(first_pass);
             }
             text::with_rtl_shaping_exemption(true, || generate_pages(doc, options))
-        })
+        })?;
+        output.svg_changes = guard_svg_pictures(&mut output);
+        name_cmyk_profile(&mut output);
+        Ok(output)
     });
     super::font_subst::set_declared_font_classes(previous_classes);
     generated
@@ -920,6 +1162,8 @@ fn generate_pages(doc: &Document, options: &ConvertOptions) -> Result<TypstOutpu
     Ok(TypstOutput {
         source: out,
         images: ctx.images,
+        svg_changes: Vec::new(),
+        svg_places: ctx.svg_places,
     })
 }
 

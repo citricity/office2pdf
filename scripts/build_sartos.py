@@ -52,6 +52,9 @@ class Source:
     kerned: bool = False
     # The file with its italic, if it has one.
     italic_file: str = ""
+    # What its other axes are set to, and for its italic if that differs.
+    settings: str = ""
+    italic_settings: str = ""
 
 
 NOTO_SANS = Source(
@@ -120,6 +123,73 @@ FRANK_RUHL = Source(
     "FrankRuhlLibre[wght].ttf",
     "Copyright 2015 The Frank Ruhl Libre Project Authors "
     "(https://github.com/fontef/frankruhllibre)",
+)
+
+
+GELASIO = Source(
+    "Gelasio",
+    "Gelasio[wght].ttf",
+    "Copyright 2022 The Gelasio Project Authors "
+    "(https://github.com/SorkinType/Gelasio)",
+    italic_file="Gelasio-Italic[wght].ttf",
+)
+ARIMO = Source(
+    "Arimo",
+    "Arimo[wght].ttf",
+    "Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo)",
+    italic_file="Arimo-Italic[wght].ttf",
+)
+ANTON = Source(
+    "Anton",
+    "Anton-Regular.ttf",
+    "Copyright 2020 The Anton Project Authors "
+    "(https://github.com/googlefonts/AntonFont.git)",
+)
+LIBERTINUS = Source(
+    "Libertinus Serif",
+    "LibertinusSerif-{}.ttf",
+    "Copyright 2025 The Libertinus Keyboard Project Authors "
+    "(https://github.com/googlefonts/libertinus)",
+    italic_file="LibertinusSerif-{}.ttf",
+)
+BESLEY = Source(
+    "Besley",
+    "Besley[wght].ttf",
+    "Copyright 2020 The Besley Project Authors "
+    "(https://github.com/indestructible-type/Besley)",
+    italic_file="Besley-Italic[wght].ttf",
+)
+NEWSREADER = Source(
+    "Newsreader",
+    "Newsreader[opsz,wght].ttf",
+    "Copyright 2020 The Newsreader Project Authors "
+    "(http://github.com/productiontype/Newsreader)",
+    italic_file="Newsreader-Italic[opsz,wght].ttf",
+    settings="opsz=24",
+)
+SOURCE_SANS = Source(
+    "Source Sans 3",
+    "SourceSans3[wght].ttf",
+    "Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name "
+    "'Source'. All Rights Reserved. Source is a trademark of Adobe in the United "
+    "States and/or other countries.",
+    italic_file="SourceSans3-Italic[wght].ttf",
+)
+COMMISSIONER = Source(
+    "Commissioner",
+    "Commissioner[FLAR,VOLM,slnt,wght].ttf",
+    "Copyright 2019 The Commissioner Project Authors "
+    "(https://github.com/kosbarts/Commissioner)",
+    italic_file="Commissioner[FLAR,VOLM,slnt,wght].ttf",
+    settings="FLAR=0,VOLM=0,slnt=0",
+    italic_settings="FLAR=0,VOLM=0,slnt=-9",
+)
+
+SELAWIK = Source(
+    "Selawik",
+    "Selawik-{}.ttf",
+    "(c) 2015 Microsoft Corporation (www.microsoft.com), with Reserved Font Name "
+    "Selawik.",
 )
 
 
@@ -274,6 +344,127 @@ FAMILIES = (
         "Lucida Sans Unicode",
         NOTO_SANS,
         (Style("Regular", 400, 465, "lucida-sans-unicode-regular"),),
+    ),
+    Family(
+        "Sarorgia",
+        "Georgia",
+        GELASIO,
+        (
+            Style("Regular", 400, 400, "georgia-regular"),
+            Style("Bold", 700, 700, "georgia-bold"),
+            Style("Italic", 400, 400, "georgia-italic"),
+            Style("BoldItalic", 700, 700, "georgia-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarrow",
+        "Arial Narrow",
+        ARIMO,
+        (
+            Style("Regular", 400, 405, "arial-narrow-regular"),
+            Style("Bold", 700, 700, "arial-narrow-bold"),
+            Style("Italic", 400, 405, "arial-narrow-italic"),
+            Style("BoldItalic", 700, 700, "arial-narrow-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarqua",
+        "Book Antiqua",
+        LIBERTINUS,
+        (
+            Style("Regular", 400, None, "book-antiqua-regular"),
+            Style("Bold", 700, None, "book-antiqua-bold"),
+            Style("Italic", 400, None, "book-antiqua-italic"),
+            Style("BoldItalic", 700, None, "book-antiqua-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarlatino",
+        "Palatino Linotype",
+        LIBERTINUS,
+        (
+            Style("Regular", 400, None, "palatino-linotype-regular"),
+            Style("Bold", 700, None, "palatino-linotype-bold"),
+            Style("Italic", 400, None, "palatino-linotype-italic"),
+            Style("BoldItalic", 700, None, "palatino-linotype-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarokman",
+        "Bookman Old Style",
+        BESLEY,
+        (
+            Style("Regular", 400, 400, "bookman-old-style-regular"),
+            Style("Bold", 700, 780, "bookman-old-style-bold"),
+            Style("Italic", 400, 400, "bookman-old-style-italic"),
+            Style("BoldItalic", 700, 780, "bookman-old-style-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarstantia",
+        "Constantia",
+        NEWSREADER,
+        (
+            Style("Regular", 400, 465, "constantia-regular"),
+            Style("Bold", 700, 650, "constantia-bold"),
+            Style("Italic", 400, 475, "constantia-italic"),
+            Style("BoldItalic", 700, 660, "constantia-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarndara",
+        "Candara",
+        SOURCE_SANS,
+        (
+            Style("Regular", 400, 400, "candara-regular"),
+            Style("Bold", 700, 625, "candara-bold"),
+            Style("Italic", 400, 410, "candara-italic"),
+            Style("BoldItalic", 700, 645, "candara-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sarbel",
+        "Corbel",
+        COMMISSIONER,
+        (
+            Style("Regular", 400, 400, "corbel-regular"),
+            Style("Bold", 700, 575, "corbel-bold"),
+            Style("Italic", 400, 400, "corbel-italic"),
+            Style("BoldItalic", 700, 575, "corbel-bold-italic"),
+        ),
+    ),
+    Family(
+        "Sargoe",
+        "Segoe UI",
+        SELAWIK,
+        (
+            Style("Regular", 400, None, "segoe-ui-regular"),
+            Style("Bold", 700, None, "segoe-ui-bold"),
+        ),
+    ),
+    Family(
+        "Sarentury",
+        "Century",
+        BESLEY,
+        (Style("Regular", 400, 400, "century-regular"),),
+    ),
+    Family(
+        "Sarsans",
+        "Microsoft Sans Serif",
+        ARIMO,
+        (Style("Regular", 400, 425, "microsoft-sans-serif-regular"),),
+    ),
+    Family(
+        "Sarpact",
+        "Impact",
+        ANTON,
+        (Style("Regular", 400, None, "impact-regular"),),
+    ),
+    Family(
+        "Sarschweiler",
+        "Haettenschweiler",
+        ANTON,
+        (Style("Regular", 400, None, "haettenschweiler-regular"),),
     ),
 )
 # How far each letter goes from the shared width setting to its own. The rest
@@ -723,7 +914,13 @@ def width_instances(source, path, style, characters, folder):
     faces = []
     for width in source.widths or (None,):
         output = os.path.join(folder, f"{width}.ttf")
-        variations = f"wght={style.source_weight}" + (f",wdth={width}" if width else "")
+        italic = "Italic" in style.name
+        settings = (italic and source.italic_settings) or source.settings
+        variations = ",".join(
+            [f"wght={style.source_weight}"]
+            + ([f"wdth={width}"] if width else [])
+            + ([settings] if settings else [])
+        )
         command = [
             "hb-subset",
             str(path),
@@ -769,6 +966,16 @@ class Setting:
         return contours, advance
 
 
+def fitted(contours, bottom, top):
+    """Heights moved so that the outline runs from `bottom` to `top`.
+
+    Digits of the old style sit at three heights, which the source's may not.
+    """
+    heights = [y for contour in contours for _, y, _ in contour]
+    low, high = min(heights), max(heights)
+    return lambda y: bottom + (y - low) * (top - bottom) / (high - low)
+
+
 def draw(faces, target, family):
     """Each character's outline and advance, `.notdef` first."""
     glyph_of = faces[0].glyphs
@@ -783,6 +990,7 @@ def draw(faces, target, family):
     ) / len(common)
     drawn = [missing_glyph()]
     numbers = {}
+    digits = dict(zip(range(ord("0"), ord("9") + 1), target.get("digits", ())))
     for character, wanted in sorted(advances.items()):
         if character not in glyph_of:
             continue
@@ -795,6 +1003,8 @@ def draw(faces, target, family):
         else:
             stretch, shift = 1, spare / 2
         height = heights.scaler(character)
+        if character in digits:
+            height = fitted(contours, *digits[character])
         contours = [
             [(x * stretch + shift, height(y), on) for x, y, on in contour]
             for contour in contours
@@ -890,7 +1100,56 @@ def assemble(tables, drawn, numbers, heights, target, family, style, kerning):
     )
 
 
+MATHS = Family(
+    "Sarbria Math",
+    "Cambria Math",
+    Source(
+        "STIX Two Math",
+        "STIXTwoMath-Regular.ttf",
+        "Copyright 2001-2021 The STIX Fonts Project Authors "
+        "(https://github.com/stipub/stixfonts), with Reserved Font Name \"TM Math\". "
+        "STIX Fonts\u2122 is a trademark of The Institute of Electrical and Electronics "
+        "Engineers, Inc.",
+    ),
+    (Style("Regular", 400, None, ""),),
+)
+# What an equation holds: letters, accents, operators, arrows, brackets, shapes.
+MATHS_CHARACTERS = (
+    "20-7E,A0-FF,300-338,391-3F6,2010-206F,2070-209F,20D0-20F0,2100-214F,2190-22FF,"
+    "2308-230B,2320-2321,23B0-23E1,25A0-25FF,27E6-27EF,27F5-27FF,2A00-2A2F,2A7D-2AB0,"
+    "1D400-1D7FF"
+)
+# How much larger its letters are drawn, to be as wide as Cambria Math's.
+MATHS_SCALE = 1.03
+
+
+def build_maths(sources, output):
+    """Cut the maths font down and scale the whole of it, by its em alone."""
+    with tempfile.TemporaryDirectory() as folder:
+        small = Path(folder) / "maths.ttf"
+        subprocess.run(
+            [
+                "hb-subset",
+                str(Path(sources) / MATHS.source.file),
+                f"--output-file={small}",
+                f"--unicodes={MATHS_CHARACTERS}",
+                "--no-hinting",
+            ],
+            check=True,
+        )
+        tables = read_tables(small.read_bytes())
+    head = bytearray(tables[b"head"])
+    em = struct.unpack_from(">H", head, 18)[0]
+    head[8:12] = b"\0" * 4
+    struct.pack_into(">H", head, 18, round(em / MATHS_SCALE))
+    names = encode_names(MATHS, MATHS.styles[0])
+    font = write_font(b"\0\1\0\0", {**tables, b"head": bytes(head), b"name": names})
+    (Path(output) / "SarbriaMath-Regular.ttf").write_bytes(font)
+    print(f"SarbriaMath-Regular.ttf: {len(font)} bytes")
+
+
 def main(sources, output):
+    build_maths(sources, output)
     targets = read_targets()
     for family in FAMILIES:
         for style in family.styles:
@@ -900,7 +1159,7 @@ def main(sources, output):
                 file = family.source.italic_file if italic else family.source.file
                 faces = width_instances(
                     family.source,
-                    Path(sources) / file,
+                    Path(sources) / file.format(style.name),
                     style,
                     target["characters"],
                     folder,

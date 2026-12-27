@@ -176,10 +176,13 @@ fn build_image_map(docx: &docx_rs::Docx, warnings: &mut Vec<ConvertWarning>) -> 
     docx.images
         .iter()
         .filter(|(_id, _path, _image, png)| !png.0.is_empty())
-        .map(|(id, _path, _image, png)| {
+        .map(|(id, _path, image, png)| {
+            // The preview of a photograph in printer's colours has them wrong.
+            let own = crate::render::cmyk_as_png(&image.0);
+            let png = own.as_deref().unwrap_or(&png.0);
             (
                 id.clone(),
-                image_assets::normalize_png_preview(&png.0, id, warnings),
+                image_assets::normalize_png_preview(png, id, warnings),
             )
         })
         .collect()

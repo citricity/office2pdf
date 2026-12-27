@@ -170,22 +170,23 @@ impl Dimension {
 }
 
 /// A cached `cx:lvl`'s points by index. `ptCount` and each `idx` come from
-/// the file, so both are capped at the worksheet row limit, as the classic
-/// chart cache is; a point past it is dropped.
+/// the file, so both are capped, by the number of points held; a point past
+/// that is dropped.
 fn cached_level_points<T: Clone>(level: &Node, missing: T, value: impl Fn(&Node) -> T) -> Vec<T> {
-    use crate::parser::chart::MAX_CHART_CACHE_POINTS;
+    let slots: usize =
+        crate::parser::chart_sparse::allowed_slots(level.children_named("pt").count());
     let count: usize = level
         .attr("ptCount")
         .and_then(|count| count.parse().ok())
         .unwrap_or(0)
-        .min(MAX_CHART_CACHE_POINTS);
+        .min(slots);
     let mut points: Vec<T> = vec![missing.clone(); count];
     for (position, point) in level.children_named("pt").enumerate() {
         let index: usize = point
             .attr("idx")
             .and_then(|idx| idx.parse().ok())
             .unwrap_or(position);
-        if index >= MAX_CHART_CACHE_POINTS {
+        if index >= slots {
             continue;
         }
         if index >= points.len() {

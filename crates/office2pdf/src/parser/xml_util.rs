@@ -32,6 +32,35 @@ pub(crate) fn get_attr_i64(e: &quick_xml::events::BytesStart, key: &[u8]) -> Opt
     get_attr_str(e, key).and_then(|v| v.parse().ok())
 }
 
+/// Read a DrawingML position or length, in EMU. It may be written as a
+/// universal measure ("1in"), and some programs write decimals. One that
+/// states something nobody can read is 1, not nought: the shape has a place.
+pub(crate) fn get_attr_emu(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<i64> {
+    const UNITS: [(&str, f64); 7] = [
+        ("in", 914_400.0),
+        ("cm", 360_000.0),
+        ("mm", 36_000.0),
+        ("pt", 12_700.0),
+        ("pc", 152_400.0),
+        ("pi", 152_400.0),
+        ("", 1.0),
+    ];
+    const LIMIT: f64 = (1_u64 << 40) as f64;
+    let stated = get_attr_str(e, key)?;
+    let stated = stated.trim();
+    if stated.is_empty() {
+        return None;
+    }
+    if let Ok(emu) = stated.parse() {
+        return Some(emu);
+    }
+    let emu = UNITS.iter().find_map(|(unit, emu)| {
+        let number: f64 = stated.strip_suffix(unit)?.trim().parse().ok()?;
+        number.is_finite().then_some(number * emu)
+    });
+    Some(emu.map_or(1, |emu| emu.clamp(-LIMIT, LIMIT).round() as i64))
+}
+
 /// Resolve one `Event::GeneralRef` back to the text it stands for.
 ///
 /// The reader splits a text node at every entity or character reference, so a

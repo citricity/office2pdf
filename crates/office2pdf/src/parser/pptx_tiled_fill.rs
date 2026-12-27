@@ -106,7 +106,7 @@ pub(super) fn repeat_picture(
     (width, height): (f64, f64),
 ) -> Option<Vec<u8>> {
     let density: (f64, f64) = stated_density(data);
-    let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+    let mut picture = crate::render::load_picture(data)?.into_rgba8();
     if let Some(crop) = crop {
         let (across, down) = (f64::from(picture.width()), f64::from(picture.height()));
         let edge = |share: f64, length: f64| (share * length).round().clamp(0.0, length) as u32;
@@ -203,7 +203,7 @@ pub(super) fn multiply_picture(
     let factors: Vec<[f64; 3]> = (0..=STEPS)
         .map(|step| factor_at(&stops, step as f64 / STEPS as f64))
         .collect();
-    let mut picture = image::load_from_memory(data).ok()?.into_rgba8();
+    let mut picture = crate::render::load_picture(data)?.into_rgba8();
     let (across, down) = (f64::from(picture.width()), f64::from(picture.height()));
     for (x, y, pixel) in picture.enumerate_pixels_mut() {
         let across: f64 = left + (f64::from(x) + 0.5) / across * (right - left);

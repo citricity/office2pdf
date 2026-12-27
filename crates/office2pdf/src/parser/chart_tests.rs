@@ -89,6 +89,21 @@ fn sparse_scatter_cache_points_keep_their_declared_indices() {
     assert_eq!(values[5], 69.0);
 }
 
+/// One name beside 45,000 values: the plot is as long as the values.
+#[test]
+fn few_names_do_not_shorten_a_long_series() {
+    let values: String = (0..45_000)
+        .map(|at| format!(r#"<c:pt idx="{at}"><c:v>5</c:v></c:pt>"#))
+        .collect();
+    let names = r#"<c:ptCount val="45000"/><c:pt idx="0"><c:v>A</c:v></c:pt>"#;
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat><c:strRef><c:strCache>{names}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="45000"/>{values}</c:numCache></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let chart = parse_chart_xml(&xml, &SchemeColors::empty()).unwrap();
+    assert_eq!(chart.series[0].values.len(), 45_000);
+    assert_eq!(chart.categories.len(), 45_000);
+}
+
 #[test]
 fn sparse_category_cache_points_keep_their_declared_indices() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">

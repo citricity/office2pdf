@@ -297,6 +297,7 @@ fn lay_out_cell(
         paragraphs,
     );
     let ctx = SlideParseContext {
+        prints_unplaced: true,
         inherited_text_body_defaults: ctx.table_text_defaults,
         ..*ctx
     };

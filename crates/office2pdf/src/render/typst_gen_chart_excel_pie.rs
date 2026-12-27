@@ -334,6 +334,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     } else {
         slices
     };
+    let mut write_labels: bool = true;
     if let Some(view) = chart.axis_details.pie_view {
         // The slices at the back first, for the nearer ones to cover.
         let mut order: Vec<usize> = (0..slices.len()).collect();
@@ -355,6 +356,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         for at in order {
             write_slice(out, chart, series, &slices[at], centres[at], discs[at]);
         }
+    } else if doughnut && chart.series.len() > 1 {
+        write_rings(out, chart, centre, disc, frame);
+        write_labels = false;
     } else {
         if let (Some(centre), true) = (
             centres.first(),
@@ -368,7 +372,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     for (((slice, centre), label), disc) in slices.iter().zip(&centres).zip(&labels).zip(&discs) {
         let disc: Disc = *disc;
-        if let Some(label) = label {
+        if let Some(label) = label.as_ref().filter(|_| write_labels) {
             let on_slide: bool = chart.axis_details.on_slide;
             write_label(out, series, slice, (*centre, frame), disc, label, on_slide);
         }
@@ -379,6 +383,47 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     write_chart_user_shapes(out, chart, frame, 0.0);
     write_chart_area_end(out, false);
+}
+
+/// Draw every series of a doughnut as a ring of its own, all as wide, the first
+/// one round the hole. The labels follow, over all rings.
+fn write_rings(out: &mut String, chart: &Chart, centre: (f64, f64), disc: Disc, frame: (f64, f64)) {
+    let hole: f64 = disc.rx * disc.hole;
+    let width: f64 = (disc.rx - hole) / chart.series.len() as f64;
+    let rings: Vec<(&crate::ir::ChartSeries, f64, Vec<Slice>, Disc)> = chart
+        .series
+        .iter()
+        .enumerate()
+        .filter_map(|(at, series)| {
+            let total: f64 = (series.values.iter())
+                .filter(|value| **value > 0.0 && value.is_finite())
+                .sum();
+            let outer: f64 = hole + width * (at + 1) as f64;
+            let ring = Disc {
+                rx: outer,
+                ry: outer,
+                hole: (outer - width) / outer,
+                ..disc
+            };
+            (total > 0.0 && total.is_finite() && outer > 0.0)
+                .then(|| (series, total, slices(chart, series, total), ring))
+        })
+        .collect();
+    for (series, _, slices, ring) in &rings {
+        look::write_disc_shadow(out, series, centre, (ring.rx, ring.ry), ring.hole);
+        for slice in slices {
+            write_slice(out, chart, series, slice, centre, *ring);
+        }
+    }
+    for (series, total, slices, ring) in &rings {
+        let percents: Vec<f64> = whole_percents(series, series.values.len(), *total);
+        for slice in slices {
+            if let Some(label) = label(chart, series, slice, (*total, &percents), frame) {
+                let on_slide: bool = chart.axis_details.on_slide;
+                write_label(out, series, slice, (centre, frame), *ring, &label, on_slide);
+            }
+        }
+    }
 }
 
 /// What `generate_of_pie` names the slice that stands for the second plot.

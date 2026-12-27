@@ -135,7 +135,6 @@ fn write_cell(
 ) -> Option<()> {
     let text = &cell.text;
     let body = text.powerpoint.as_deref()?;
-    let paragraphs = paragraphs_source(text, body, styles)?;
     let width: f64 = table
         .column_widths
         .get(cell.column..cell.column + cell.column_span)?
@@ -146,6 +145,13 @@ fn write_cell(
         Some(turn) if (turn - 270.0).abs() < 1.0 => 270,
         _ => 0,
     };
+    // How long the lines of a turned cell are, its row says.
+    let line_width = if turn == 0 {
+        width - text.padding.left - text.padding.right
+    } else {
+        f64::INFINITY
+    };
+    let paragraphs = paragraphs_source(text, body, line_width, styles)?;
     let fill = fill_source(&cell.fill, styles);
     let padding = &text.padding;
     let diagonals: String = cell

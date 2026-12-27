@@ -529,6 +529,11 @@ pub struct ConvertOptions {
     /// hidden (`<p:cNvPr hidden="1">`, off in the Selection Pane), and
     /// everything a hidden group holds, as well as the lines of a text that a
     /// box set to `vertOverflow="clip"` or `"ellipsis"` has no room for.
+    /// So is the text of a shape without a place: neither the slide nor, for a
+    /// placeholder, its layout and master state a position or a size.
+    /// Charts print the names of their categories whole, not cut short with an
+    /// ellipsis, and every entry of their legends, though these may then
+    /// overlap other parts of the chart.
     /// Defaults to `false`: PowerPoint leaves them out of its PDF export.
     pub include_hidden_objects: bool,
     /// Shrink PPTX text until it fits a box set to "Shrink text on overflow"
