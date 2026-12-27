@@ -568,7 +568,8 @@ fn whole_label_fit(text: &str, room: (f64, f64), most: f64) -> (f64, f64, bool) 
         if fits || size <= LEAST_WHOLE_PT {
             return (size, width, fits);
         }
-        size = (size - 0.5).max(LEAST_WHOLE_PT.min(most));
+        // In steps by share, so that a huge size takes few of them.
+        size = (size * 0.93).max(LEAST_WHOLE_PT.min(most));
     }
 }
 
@@ -586,6 +587,25 @@ fn write_whole_label(out: &mut String, chart: &Chart, plot: Area, cell: Area, te
         format_f64(width),
         format_f64(size),
         whole_label_paint(fits),
+        escape_typst(text),
+    );
+}
+
+/// Print a region's name whole around `(x, y)`, but on the map's `area`.
+fn write_whole_map_label(out: &mut String, area: Area, (x, y): (f64, f64), text: &str, pt: f64) {
+    // The estimate is short for capitals.
+    let line_w: f64 = 1.3 * approx_text_w(text, pt);
+    let width: f64 = line_w.min(area.w);
+    let height: f64 = (line_w / width.max(1.0)).ceil() * pt * LINE_H_EM;
+    let left: f64 = (x - width / 2.0).min(area.x + area.w - width).max(area.x);
+    let top: f64 = (y - height / 2.0).min(area.y + area.h - height).max(area.y);
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt)[#set par(leading: 0.2em)\n#align(center)[#text(size: {}pt, fill: rgb(64, 64, 64), top-edge: \"ascender\", bottom-edge: \"baseline\")[{}]]])",
+        format_f64(left),
+        format_f64(top),
+        format_f64(width),
+        format_f64(pt),
         escape_typst(text),
     );
 }
@@ -1057,6 +1077,10 @@ fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot:
         }
         for (x, y, size, text) in labels {
             let w = approx_text_w(&text, size);
+            if chart.axis_details.whole_names {
+                write_whole_map_label(out, area, (x, y), &text, size);
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt, fill: rgb(64, 64, 64))[{}])",

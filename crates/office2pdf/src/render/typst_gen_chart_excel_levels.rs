@@ -64,7 +64,7 @@ pub(super) fn write(
     chart: &Chart,
     face: &Face,
     plot: Plot,
-    horizontal: bool,
+    (horizontal, frame): (bool, (f64, f64)),
     inner: f64,
 ) {
     let count: usize = chart.categories.len().max(1);
@@ -120,7 +120,10 @@ pub(super) fn write(
         rule(out, count, edge, next);
         for (first, end, name) in groups.into_iter().filter(|(_, _, name)| !name.is_empty()) {
             let middle: f64 = (along(first) + along(end)) / 2.0;
-            if horizontal {
+            if chart.axis_details.whole_names {
+                let run: f64 = if horizontal { frame.1 } else { frame.0 };
+                write_whole(out, face, (name, &attrs), (edge, middle), (horizontal, run));
+            } else if horizontal {
                 write_turned_text(
                     out,
                     (edge - face.clearance() - face.descent, middle),
@@ -143,5 +146,39 @@ pub(super) fn write(
             }
         }
         edge = next;
+    }
+}
+
+/// Name a group whole: centred on `middle`, but on the chart, which is `run`
+/// long that way. A name longer than that stands on smaller lines in the same
+/// band, which starts at `edge`.
+fn write_whole(
+    out: &mut String,
+    face: &Face,
+    (name, attrs): (&str, &str),
+    (edge, middle): (f64, f64),
+    (horizontal, run): (bool, f64),
+) {
+    let room: f64 = (run - 2.0 * EDGE_PT).max(face.size);
+    // Lines of an nth of the size hold n times as much, and n of them fit.
+    let most: f64 = (face.width(name) / room).sqrt().ceil().max(1.0);
+    let lines: Vec<String> = flowed_lines(name, most * room, face);
+    let share: f64 = (room / face.widest(&lines).max(0.1)).min(1.0 / lines.len().max(1) as f64);
+    for (number, line) in lines.iter().enumerate() {
+        let width: f64 = share * face.width(line);
+        let half: f64 = (width / 2.0).min(run / 2.0);
+        let middle: f64 = middle.clamp(half, run - half);
+        let down: f64 = number as f64 * share * face.line;
+        let set: (f64, f64) = (width, share * face.size);
+        let markup: String = escape_category_axis_label(line);
+        if horizontal {
+            let foot: f64 = edge - face.clearance() - face.descent;
+            let up: f64 = (1.0 - share) * face.line;
+            let place: (f64, f64) = (foot - up + down, middle);
+            write_turned_text(out, place, -90.0, Anchor::Center, set, attrs, &markup);
+        } else {
+            let place: (f64, f64) = (middle, edge + share * face.drop() + down);
+            write_text(out, place, Anchor::Center, set.0, set.1, attrs, &markup);
+        }
     }
 }

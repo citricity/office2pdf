@@ -5409,12 +5409,18 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> ValueData {
     }
 }
 
+/// The longest side of a Word page, 22 inches.
+const MOST_EXTENT_EMU: f64 = 22.0 * 914_400.0;
+
+/// A chart in a Word file's body: the index of the body's child it is in, its
+/// relationship id and the size of its drawing in points.
+pub(crate) type ChartReference = (usize, String, Option<(f64, f64)>);
+
 /// Scan document.xml for chart relationship IDs.
 ///
-/// Returns a `(body_child_index, relationship_id, size)` for each chart
-/// reference found in drawing elements; the size is the drawing's
-/// `<wp:extent>`, in points.
-pub(crate) fn scan_chart_references(xml: &str) -> Vec<(usize, String, Option<(f64, f64)>)> {
+/// Returns one for each chart reference found in drawing elements, whose
+/// `<wp:extent>` states its size.
+pub(crate) fn scan_chart_references(xml: &str) -> Vec<ChartReference> {
     let mut extent: Option<(f64, f64)> = None;
     let mut results = Vec::new();
     let mut reader = Reader::from_str(xml);
@@ -5465,7 +5471,7 @@ pub(crate) fn scan_chart_references(xml: &str) -> Vec<(usize, String, Option<(f6
                 if name == b"extent" {
                     let side = |name: &[u8]| -> Option<f64> {
                         let emu: f64 = xml_util::get_attr_str(e, name)?.parse().ok()?;
-                        (emu > 0.0 && emu.is_finite()).then_some(emu / EMU_PER_POINT)
+                        (emu > 0.0 && emu <= MOST_EXTENT_EMU).then_some(emu / EMU_PER_POINT)
                     };
                     extent = side(b"cx").zip(side(b"cy"));
                 }

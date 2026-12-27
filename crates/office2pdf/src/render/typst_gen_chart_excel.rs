@@ -1965,15 +1965,26 @@ fn hold_whole(
     }
     // At least a few letters to a line, over the plot where need be.
     let room: f64 = reach - face.label_gap();
-    let widest_word: f64 = (texts.iter().flat_map(|text| text.split_whitespace()))
+    let shown: Vec<(usize, &String)> = if is_date {
+        (plan.labels.iter())
+            .filter_map(|(index, _)| Some((*index, texts.get(*index)?)))
+            .collect()
+    } else {
+        texts.iter().enumerate().collect()
+    };
+    let widest_word: f64 = (shown.iter().flat_map(|(_, text)| text.split_whitespace()))
         .map(|word| face.width(word) + 0.01)
         .fold(0.0, f64::max);
     let longest: f64 = room
         .max(LEAST_WHOLE_LINE_EM * face.size)
         .max(widest_word.min(2.0 * reach));
-    let labels: Vec<(usize, Vec<String>)> = texts
-        .iter()
-        .enumerate()
+    // How many categories share a label.
+    let apart: usize = (shown.windows(2))
+        .map(|pair| pair[1].0.saturating_sub(pair[0].0))
+        .min()
+        .unwrap_or(1);
+    let labels: Vec<(usize, Vec<String>)> = shown
+        .into_iter()
         .map(|(index, text)| {
             let mut lines: Vec<String> = flowed_lines(text, longest, face);
             if lines.is_empty() {
@@ -1987,7 +1998,7 @@ fn hold_whole(
         .map(|(_, lines)| lines.len())
         .max()
         .unwrap_or(1);
-    let slot: f64 = plot_w / category_spans(chart).max(1.0);
+    let slot: f64 = apart as f64 * plot_w / category_spans(chart).max(1.0);
     CategoryPlan {
         labels,
         turn: Some(match plan.turn {
@@ -2940,7 +2951,8 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let word_room: f64 = WHOLE_WORD_SHARE * frame_w;
     // What the names beside a stated plot take where they may be `room` wide.
     let names_run = |room: f64| -> f64 {
-        if !(details.on_slide && horizontal && stated.is_some() && left_labels) {
+        let makes_way: bool = details.on_slide || details.whole_names;
+        if !(makes_way && horizontal && stated.is_some() && left_labels) {
             return 0.0;
         }
         let widest: f64 = left_texts
@@ -2994,7 +3006,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     let side_room: f64 = if crowded {
         crowded_room
-    } else if let (Some(plot), true) = (&stated, details.on_slide) {
+    } else if let (Some(plot), true) = (&stated, details.on_slide || details.whole_names) {
         // What the stated plot leaves them, which PowerPoint keeps to.
         (side_reach(plot) - left_face.clearance() - STATED_SIDE_LABEL_EDGE_PT).max(0.0)
     } else {
@@ -3343,7 +3355,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let scene: Option<three_d::Scene> = view.map(|view| three_d::Scene::new(chart, view, plot));
     if let Some(scene) = &scene {
         scene.write(out, value_scale_primary);
-        scene.write_depth_labels(out, &category_face);
+        scene.write_depth_labels(out, &category_face, frame_w);
     } else {
         canvas.write(out);
     }
@@ -3409,7 +3421,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             plan.as_ref()
                 .map_or(0.0, |plan| levels::inner_depth(plan, &category_face))
         };
-        levels::write(out, chart, &category_face, plot, horizontal, inner);
+        levels::write(out, chart, &category_face, plot, (horizontal, frame), inner);
     }
     if let Some(plan) = &plan {
         write_category_labels(

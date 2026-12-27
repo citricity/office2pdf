@@ -2044,9 +2044,10 @@ fn chartsheet_page(
         .map(|anchor| {
             let mut chart = anchor.chart;
             chart.host = crate::ir::ChartHost::SpreadsheetChartsheet;
-            let chart_box: chartsheet::ChartsheetChartBox = chart
-                .axis_details
-                .windows_worksheet
+            // The box the file states may run past the page, which cuts names.
+            let as_stated: bool =
+                chart.axis_details.windows_worksheet && !chart.axis_details.whole_names;
+            let chart_box: chartsheet::ChartsheetChartBox = as_stated
                 .then(|| chartsheet::anchored_chart_box(anchor.geometry.as_ref()))
                 .flatten()
                 .unwrap_or_else(|| chartsheet::printed_chart_box(setup));

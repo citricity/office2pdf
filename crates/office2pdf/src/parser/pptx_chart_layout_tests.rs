@@ -3452,3 +3452,88 @@ fn a_data_table_of_many_whole_names_stays_on_its_chart() {
     assert!(lowest(&whole()) < 320.0);
     assert!(lowest(&ConvertOptions::default()) > 320.0);
 }
+
+/// The outer groups of an axis print whole on the chart, over other groups or
+/// smaller where need be.
+#[test]
+fn whole_names_of_groups_stay_on_the_chart() {
+    let long = "Group of a name that is far longer than its one narrow slot is wide";
+    let outer = format!(
+        r#"<c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="8"/><c:lvl>{}</c:lvl><c:lvl><c:pt idx="0"><c:v>{long}</c:v></c:pt><c:pt idx="1"><c:v>Rest</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef>"#,
+        (0..8)
+            .map(|at| format!(r#"<c:pt idx="{at}"><c:v>C{at}</c:v></c:pt>"#))
+            .collect::<String>()
+    );
+    let xml: String = chart_xml(2, COLUMNS, &names(&["C"; 8]), &[3.0; 8], 10);
+    let from: usize = xml.find("<c:cat>").unwrap() + "<c:cat>".len();
+    let to: usize = xml.find("</c:cat>").unwrap();
+    let xml: String = format!("{}{outer}{}", &xml[..from], &xml[to..]);
+    let middle_of = |options: &ConvertOptions| -> f64 {
+        let (_, source) = drawn_with(&deck(&xml, None), options);
+        let line: &str = printing(&source, long).expect("the group is named");
+        let after = |key: &str| -> f64 {
+            let (_, rest) = line.split_once(key).unwrap();
+            rest.split("pt").next().unwrap().parse().unwrap()
+        };
+        after("dx: ") + after("box(width: ") / 2.0
+    };
+    // About 300pt of text need their middle that far from the chart's edge.
+    assert!(middle_of(&whole()) > 120.0);
+    assert!(middle_of(&ConvertOptions::default()) < 100.0);
+}
+
+/// All series are named down the depth axis of a 3-D chart, on the chart.
+#[test]
+fn whole_names_leave_no_series_out_of_a_depth_axis() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[1.0; 2], 10);
+    let from: usize = xml.find("<c:ser>").unwrap();
+    let to: usize = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let all: String = (0..30)
+        .map(|at| {
+            let name = format!("<c:tx><c:v>Row{at}x {}</c:v></c:tx>", "long ".repeat(30));
+            let order = format!(r#"<c:idx val="{at}"/><c:order val="{at}"/>{name}"#);
+            xml[from..to].replace(r#"<c:idx val="0"/><c:order val="0"/>"#, &order)
+        })
+        .collect();
+    let xml: String = format!("{}{all}{}", &xml[..from], &xml[to..])
+        .replace("c:barChart>", "c:bar3DChart>")
+        .replace(r#"val="clustered""#, r#"val="standard""#)
+        .replace("</c:bar3DChart>", r#"<c:axId val="3"/></c:bar3DChart>"#)
+        .replace(
+            "</c:plotArea>",
+            r#"<c:serAx><c:axId val="3"/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="1"/></c:serAx></c:plotArea>"#,
+        )
+        .replace(
+            "<c:plotArea>",
+            r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="0"/></c:view3D><c:plotArea>"#,
+        );
+    let named = |options: &ConvertOptions| -> usize {
+        let (_, source) = drawn_with(&deck(&xml, None), options);
+        (0..30)
+            .filter(|at| source.contains(&format!("[Row{at}x ")))
+            .count()
+    };
+    assert_eq!(named(&whole()), 30);
+    assert!(named(&ConvertOptions::default()) < 30);
+}
+
+/// A long run of dates that does not fit prints upright, the dates left out
+/// between others staying out.
+#[test]
+fn whole_names_bring_back_no_dates() {
+    let days: Vec<String> = (0..900).map(|at| (43_831 + at).to_string()).collect();
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let dates: String = names(&days)
+        .replace("strRef>", "numRef>")
+        .replace("strCache>", "numCache>");
+    let xml: String = chart_xml(2, COLUMNS, &dates, &[3.0; 900], 40)
+        .replace("<c:catAx>", "<c:dateAx>")
+        .replace("</c:catAx>", "</c:dateAx>")
+        .replace(
+            "<c:crossAx val=\"2\"/>",
+            "<c:crossAx val=\"2\"/><c:baseTimeUnit val=\"days\"/>",
+        );
+    let (_, source) = drawn_with(&deck(&xml, None), &whole());
+    let shown: usize = source.matches("[43").count() + source.matches("[44").count();
+    assert!((1..200).contains(&shown), "{shown}");
+}
