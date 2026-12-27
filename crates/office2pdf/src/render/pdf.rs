@@ -18,6 +18,7 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::{Page, PagedDocument};
 
+use super::chart_comments::Comment;
 use crate::config::PdfStandard;
 use crate::error::ConvertError;
 
@@ -912,14 +913,19 @@ pub(crate) fn compile_page_count_with_fonts(
 /// Typst supplies the shaping, wrapping and line boxes; each pass reads its
 /// own codegen marker and leaves every other frame alone, so their order only
 /// has to be the same wherever a compiled document is inspected or exported.
-fn apply_completed_frame_passes(document: &mut PagedDocument) {
-    apply_completed_frame_passes_with(document, true);
+///
+/// Gives the comments on names that charts do not print whole.
+fn apply_completed_frame_passes(document: &mut PagedDocument) -> Vec<Comment> {
+    apply_completed_frame_passes_with(document, true)
 }
 
 /// [`apply_completed_frame_passes`], optionally keeping the glyphs no clip
 /// lets show, for tests that measure where a run was laid out rather than
 /// what prints.
-fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_glyphs: bool) {
+fn apply_completed_frame_passes_with(
+    document: &mut PagedDocument,
+    drop_clipped_glyphs: bool,
+) -> Vec<Comment> {
     // typst 0.15 hands pages out read-only, so the edited pages make a new
     // document, whose introspector is rebuilt from them.
     let mut pages: Vec<Page> = document.pages().to_vec();
@@ -936,19 +942,32 @@ fn apply_completed_frame_passes_with(document: &mut PagedDocument, drop_clipped_
     super::symbol_text::name_symbols(&mut pages);
     // From what is painted by now.
     super::effects::draw_effects(&mut pages);
+    // Before the clipped letters go, which tells where in its name each letter
+    // that stays belongs.
+    let mut comments: Vec<Comment> = if super::chart_comments::is_on() {
+        super::chart_comments::collect(&pages)
+    } else {
+        Vec::new()
+    };
     // Once every glyph sits where it paints, and before the blank-page check,
     // so a page whose only text was clipped out of sight counts as blank.
     if drop_clipped_glyphs {
         super::clipped_text::drop_clipped_glyphs(&mut pages);
     }
     // It only removes pages, and only those codegen marked.
-    super::sheet_blank_pages::drop_blank_sheet_pages(&mut pages);
+    let left: Vec<usize> = super::sheet_blank_pages::drop_blank_sheet_pages(&mut pages);
+    comments.retain_mut(|comment| {
+        let index = left.binary_search(&comment.page);
+        comment.page = index.unwrap_or_default();
+        index.is_ok()
+    });
     // Last: it tells of the pages by their numbers in the PDF.
     if super::plain_text::is_on() {
         super::plain_text::show(&mut pages);
     }
     let info: typst::model::DocumentInfo = typst::model::Document::info(document).clone();
     *document = PagedDocument::new(pages.into_iter().collect(), info);
+    comments
 }
 
 fn typst_pdf_standard(standard: PdfStandard) -> typst_pdf::PdfStandard {
@@ -987,7 +1006,7 @@ fn compile_to_pdf_inner(
     })?;
 
     let laid_out_page_count = document.pages().len() as u32;
-    apply_completed_frame_passes(&mut document);
+    let comments: Vec<Comment> = apply_completed_frame_passes(&mut document);
     let only_blank_sheet_pages: bool = document.pages().len() == 1
         && super::sheet_blank_pages::is_blank_sheet_page(&document.pages()[0].frame);
 
@@ -1037,6 +1056,7 @@ fn compile_to_pdf_inner(
         let messages: Vec<String> = errors.iter().map(|e| e.message.to_string()).collect();
         ConvertError::Render(format!("PDF export failed: {}", messages.join("; ")))
     })?;
+    let pdf = super::chart_comments::write(pdf, &comments)?;
     Ok(CompiledPdf {
         pdf,
         page_count,

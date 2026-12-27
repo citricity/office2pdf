@@ -847,9 +847,8 @@ pub struct ChartAxisDetails {
     pub value_labels_hidden: bool,
     /// The same of the second value axis.
     pub secondary_value_labels_hidden: bool,
-    /// Print every name whole, also where Office cuts or drops it for want of
-    /// room (`ConvertOptions::print_full_chart_text`, and for a slide
-    /// `include_hidden_objects`).
+    /// Print every name whole, also where PowerPoint cuts or drops it for want
+    /// of room (`ConvertOptions::include_hidden_objects`).
     pub whole_names: bool,
     /// `<c:catAx><c:tickLblPos val="none"/>`: the category axis is drawn but
     /// prints no labels.
@@ -859,9 +858,6 @@ pub struct ChartAxisDetails {
     /// by the same rules: the renderer takes that Excel's automatic layout in
     /// place of the Mac calibration.
     pub windows_worksheet: bool,
-    /// The size in points a chart in the flow of a Word file is drawn at;
-    /// `None` for the renderer's own size.
-    pub flow_size: Option<(f64, f64)>,
     /// Set for a chart on a slide.
     pub on_slide: bool,
     /// The size of the labels an extended chart draws itself, where its chart

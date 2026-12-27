@@ -539,7 +539,7 @@ fn test_cli_pptx_opt_outs_are_off_unless_asked() {
             options.straighten_wordart,
             options.true_effect_colors,
             options.disable_text_effects,
-            options.print_full_chart_text,
+            options.chart_text_comments,
         ]
     };
     assert_eq!(read(&["office2pdf", "slides.pptx"]), [false; 6]);
@@ -549,7 +549,7 @@ fn test_cli_pptx_opt_outs_are_off_unless_asked() {
         "--straighten-wordart",
         "--true-effect-colors",
         "--disable-text-effects",
-        "--print-full-chart-text",
+        "--chart-text-comments",
     ]
     .into_iter()
     .enumerate()

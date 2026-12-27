@@ -2044,10 +2044,9 @@ fn chartsheet_page(
         .map(|anchor| {
             let mut chart = anchor.chart;
             chart.host = crate::ir::ChartHost::SpreadsheetChartsheet;
-            // The box the file states may run past the page, which cuts names.
-            let as_stated: bool =
-                chart.axis_details.windows_worksheet && !chart.axis_details.whole_names;
-            let chart_box: chartsheet::ChartsheetChartBox = as_stated
+            let chart_box: chartsheet::ChartsheetChartBox = chart
+                .axis_details
+                .windows_worksheet
                 .then(|| chartsheet::anchored_chart_box(anchor.geometry.as_ref()))
                 .flatten()
                 .unwrap_or_else(|| chartsheet::printed_chart_box(setup));
@@ -2197,8 +2196,7 @@ impl XlsxParser {
         for chart in chart_map.values_mut().flatten() {
             xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
             chart.chart.axis_details.windows_worksheet =
-                options.layout == crate::config::Layout::Windows || options.print_full_chart_text;
-            chart.chart.axis_details.whole_names = options.print_full_chart_text;
+                options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options, book.get_theme());
@@ -2987,8 +2985,7 @@ impl Parser for XlsxParser {
         for chart in chart_map.values_mut().flatten() {
             xlsx_drawing::localize_chart_date_formats(&mut chart.chart, options.date_order);
             chart.chart.axis_details.windows_worksheet =
-                options.layout == crate::config::Layout::Windows || options.print_full_chart_text;
-            chart.chart.axis_details.whole_names = options.print_full_chart_text;
+                options.layout == crate::config::Layout::Windows;
         }
         let mut image_map = extract_images_with_anchors(data, &mut warnings);
         let hf_sources = HfSources::new(data, options, book.get_theme());

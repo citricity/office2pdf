@@ -35,27 +35,32 @@ pub(super) const MARGINAL_START_MARKUP: &str = "#metadata(none)<o2p-sheet-margin
 pub(super) const MARGINAL_END_MARKUP: &str = "#metadata(none)<o2p-sheet-marginal-end>";
 
 /// Drop every marked page that carries no ink outside its header and footer.
-pub(super) fn drop_blank_sheet_pages(pages: &mut Vec<Page>) {
+/// Gives the indices that the pages left had before.
+pub(super) fn drop_blank_sheet_pages(pages: &mut Vec<Page>) -> Vec<usize> {
+    let all: std::ops::Range<usize> = 0..pages.len();
     let blank: Vec<bool> = pages
         .iter()
         .map(|page| is_blank_sheet_page(&page.frame))
         .collect();
     let blank_count: usize = blank.iter().filter(|is_blank| **is_blank).count();
     if blank_count == 0 {
-        return;
+        return all.collect();
     }
     // A PDF needs a page: keep the first one when nothing prints at all.
     let keep_first: bool = blank_count == pages.len();
+    let left: Vec<usize> = all
+        .filter(|index| !blank[*index] || (keep_first && *index == 0))
+        .collect();
     let mut index: usize = 0;
     pages.retain(|_| {
-        let keep: bool = !blank[index] || (keep_first && index == 0);
         index += 1;
-        keep
+        left.binary_search(&(index - 1)).is_ok()
     });
     tracing::debug!(
         dropped = blank_count - usize::from(keep_first),
         "dropped blank sheet pages"
     );
+    left
 }
 
 /// Whether a page frame is a marked sheet page with nothing printed outside

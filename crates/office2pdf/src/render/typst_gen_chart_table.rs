@@ -128,6 +128,7 @@ pub(super) fn write_data_table(
     // The header row: category names over their columns.
     for (index, category) in chart.categories.iter().enumerate() {
         let label: String = chart_category_table_label(chart, category);
+        chart_comments::begin(out, Role::Category, &label);
         cell(
             out,
             plot_x + index as f64 * band,
@@ -136,6 +137,7 @@ pub(super) fn write_data_table(
             &label,
             "center",
         );
+        chart_comments::end(out);
     }
     // One row per series.
     for (row, (index, name, series)) in table_series(chart).enumerate() {
@@ -167,7 +169,9 @@ pub(super) fn write_data_table(
             }
             name_x += KEY_GAP_PT;
         }
+        chart_comments::begin(out, Role::Series, &name);
         cell(out, name_x, y, plot_x - name_x, &name, "left");
+        chart_comments::end(out);
         for column in 0..chart.categories.len() {
             let Some(value) = series.value_at_point(column) else {
                 continue;

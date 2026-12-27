@@ -192,12 +192,16 @@ const DATE_LEAN_EM: f64 = 1.45;
 const HALF_TURN_DEG: f64 = 45.0;
 const HALF_TURN_NUDGE_DEG: f64 = 0.3;
 
-/// Whether `chart` is drawn here: one in a workbook laid out for Windows, or
-/// one in a Word file whose names print whole, a pie or a chart plotted on
-/// axes the classic way.
+/// Whether `chart` is drawn here: one in a workbook laid out for Windows,
+/// a pie or a chart plotted on axes the classic way.
 pub(super) fn lays_out(chart: &Chart) -> bool {
     chart.axis_details.windows_worksheet
-        && (chart.host != crate::ir::ChartHost::WordProcessing || chart.axis_details.whole_names)
+        && matches!(
+            chart.host,
+            crate::ir::ChartHost::Spreadsheet
+                | crate::ir::ChartHost::SpreadsheetChartsheet
+                | crate::ir::ChartHost::Presentation
+        )
         && match &chart.ex_plot {
             Some(_) => ex::plan_of(chart).is_some(),
             None => pie::lays_out(chart) || radar::lays_out(chart) || plots_on_axes(chart),
@@ -474,9 +478,6 @@ impl Plot {
 /// The least a line of a turned label holds where names print whole, over the
 /// size: a few letters, whatever room there is.
 const LEAST_WHOLE_LINE_EM: f64 = 6.0;
-/// The most of a chart's width such a line takes beside the plot, which a word
-/// as long as an email address may need.
-const WHOLE_WORD_SHARE: f64 = 0.7;
 
 /// How the category axis sets its labels.
 #[derive(Clone, Debug, PartialEq)]
@@ -1725,6 +1726,9 @@ impl<'a> Legend<'a> {
                 x += column.unwrap_or_else(|| self.entry_room(entry) + space);
             }
         }
+        // The rows list the entries in order.
+        let shown: usize = self.rows.iter().map(Vec::len).sum();
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     /// Spread the entries over the box the file states: as many rows as it has
@@ -1780,6 +1784,7 @@ impl<'a> Legend<'a> {
             let x: f64 = stated.x + (at % columns) as f64 * column_w + lead;
             self.write_entry(out, chart, entry, (x, baseline(at / columns)), line, attrs);
         }
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     fn write_column(
@@ -1833,6 +1838,7 @@ impl<'a> Legend<'a> {
             self.write_entry(out, chart, entry, (x, baseline), line, attrs);
             y += self.entry_height(entry) * squeeze;
         }
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     /// From a key's middle down to its entry's baseline.
@@ -1887,6 +1893,7 @@ impl<'a> Legend<'a> {
                 ));
             }
         }
+        chart_comments::begin(out, Role::Legend, &entry.name);
         for (number, line) in entry.lines.iter().enumerate() {
             write_text(
                 out,
@@ -1900,6 +1907,14 @@ impl<'a> Legend<'a> {
                 attrs,
                 &escape_typst(line),
             );
+        }
+        chart_comments::end(out);
+    }
+
+    /// Say which `entries` the legend has no room for.
+    fn note_left_out<'e>(out: &mut String, entries: impl Iterator<Item = &'e LegendEntry>) {
+        for entry in entries {
+            chart_comments::left_out(out, Role::Legend, &entry.name);
         }
     }
 }
@@ -1965,26 +1980,10 @@ fn hold_whole(
     }
     // At least a few letters to a line, over the plot where need be.
     let room: f64 = reach - face.label_gap();
-    let shown: Vec<(usize, &String)> = if is_date {
-        (plan.labels.iter())
-            .filter_map(|(index, _)| Some((*index, texts.get(*index)?)))
-            .collect()
-    } else {
-        texts.iter().enumerate().collect()
-    };
-    let widest_word: f64 = (shown.iter().flat_map(|(_, text)| text.split_whitespace()))
-        .map(|word| face.width(word) + 0.01)
-        .fold(0.0, f64::max);
-    let longest: f64 = room
-        .max(LEAST_WHOLE_LINE_EM * face.size)
-        .max(widest_word.min(2.0 * reach));
-    // How many categories share a label.
-    let apart: usize = (shown.windows(2))
-        .map(|pair| pair[1].0.saturating_sub(pair[0].0))
-        .min()
-        .unwrap_or(1);
-    let labels: Vec<(usize, Vec<String>)> = shown
-        .into_iter()
+    let longest: f64 = room.max(LEAST_WHOLE_LINE_EM * face.size);
+    let labels: Vec<(usize, Vec<String>)> = texts
+        .iter()
+        .enumerate()
         .map(|(index, text)| {
             let mut lines: Vec<String> = flowed_lines(text, longest, face);
             if lines.is_empty() {
@@ -1998,7 +1997,7 @@ fn hold_whole(
         .map(|(_, lines)| lines.len())
         .max()
         .unwrap_or(1);
-    let slot: f64 = apart as f64 * plot_w / category_spans(chart).max(1.0);
+    let slot: f64 = plot_w / category_spans(chart).max(1.0);
     CategoryPlan {
         labels,
         turn: Some(match plan.turn {
@@ -2408,7 +2407,11 @@ fn write_category_labels(
     on_top: bool,
 ) {
     let attrs: String = chart_category_text_attrs(chart);
+    note_skipped_categories(out, chart, |index| {
+        plan.labels.iter().any(|(shown, _)| *shown == index)
+    });
     for (index, lines) in &plan.labels {
+        begin_category(out, chart, *index);
         let half_w: f64 = if plan.turn.is_some() {
             0.0
         } else {
@@ -2469,6 +2472,7 @@ fn write_category_labels(
                     &escape_category_axis_label(label),
                 );
             }
+            chart_comments::end(out);
             continue;
         }
         for (number, line) in lines.iter().enumerate() {
@@ -2493,6 +2497,7 @@ fn write_category_labels(
                 &escape_category_axis_label(line),
             );
         }
+        chart_comments::end(out);
     }
 }
 
@@ -2947,18 +2952,15 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         usize::MAX
     };
     let crowded_room: f64 = frame_w / 2.0 - CROWDED_SIDE_LABEL_TRIM_PT;
-    // How wide a name that prints whole may be for the sake of one long word.
-    let word_room: f64 = WHOLE_WORD_SHARE * frame_w;
     // What the names beside a stated plot take where they may be `room` wide.
     let names_run = |room: f64| -> f64 {
-        let makes_way: bool = details.on_slide || details.whole_names;
-        if !(makes_way && horizontal && stated.is_some() && left_labels) {
+        if !(details.on_slide && horizontal && stated.is_some() && left_labels) {
             return 0.0;
         }
         let widest: f64 = left_texts
             .iter()
             .map(|text| {
-                let lines = name_lines(chart, text, (room, word_room), side_lines, left_face);
+                let lines = name_lines(chart, text, (room, crowded_room), side_lines, left_face);
                 left_face.widest_seated(chart, &lines)
             })
             .fold(0.0, f64::max);
@@ -3006,7 +3008,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     }
     let side_room: f64 = if crowded {
         crowded_room
-    } else if let (Some(plot), true) = (&stated, details.on_slide || details.whole_names) {
+    } else if let (Some(plot), true) = (&stated, details.on_slide) {
         // What the stated plot leaves them, which PowerPoint keeps to.
         (side_reach(plot) - left_face.clearance() - STATED_SIDE_LABEL_EDGE_PT).max(0.0)
     } else {
@@ -3016,7 +3018,13 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         .iter()
         .map(|text| {
             if horizontal {
-                name_lines(chart, text, (side_room, word_room), side_lines, left_face)
+                name_lines(
+                    chart,
+                    text,
+                    (side_room, crowded_room),
+                    side_lines,
+                    left_face,
+                )
             } else {
                 vec![text.clone()]
             }
@@ -3355,7 +3363,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     let scene: Option<three_d::Scene> = view.map(|view| three_d::Scene::new(chart, view, plot));
     if let Some(scene) = &scene {
         scene.write(out, value_scale_primary);
-        scene.write_depth_labels(out, &category_face, frame_w);
+        scene.write_depth_labels(out, &category_face);
     } else {
         canvas.write(out);
     }
@@ -3421,7 +3429,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
             plan.as_ref()
                 .map_or(0.0, |plan| levels::inner_depth(plan, &category_face))
         };
-        levels::write(out, chart, &category_face, plot, (horizontal, frame), inner);
+        levels::write(out, chart, &category_face, plot, horizontal, inner);
     }
     if let Some(plan) = &plan {
         write_category_labels(
@@ -3472,7 +3480,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         } else {
             side_label_step(details, &category_face, canvas.band())
         };
+        note_skipped_categories(out, chart, |index| index % step == 0);
         for (index, lines) in left_lines.iter().enumerate().step_by(step) {
+            begin_category(out, chart, index);
             let block_w: f64 = category_face.widest_seated(chart, lines);
             // Whole names share their slots, one over another if need be.
             let pitch: f64 = if details.whole_names {
@@ -3504,6 +3514,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     &escape_category_axis_label(line),
                 );
             }
+            chart_comments::end(out);
         }
     }
     if let (Some(axis), Some(scale), Some(face)) =

@@ -902,8 +902,8 @@ impl<'a> Scene<'a> {
         (x, y + half_w * slope)
     }
 
-    /// The series' names down the depth axis, on a chart `frame_w` wide.
-    pub(super) fn write_depth_labels(&self, out: &mut String, face: &Face, frame_w: f64) {
+    /// The series' names down the depth axis.
+    pub(super) fn write_depth_labels(&self, out: &mut String, face: &Face) {
         if !names_series(self.chart, &self.view) {
             return;
         }
@@ -928,11 +928,10 @@ impl<'a> Scene<'a> {
         // Names closer than a line show every other one, or fewer.
         let foot = |back: f64| self.page([self.size[0], self.size[1], back]).1;
         let pitch: f64 = (foot(0.0) - foot(self.slot)).abs().max(0.1);
-        let step: usize = if self.chart.axis_details.whole_names {
-            1
-        } else {
-            (face.line / pitch).ceil().max(1.0) as usize
-        };
+        let step: usize = (face.line / pitch).ceil().max(1.0) as usize;
+        for s in (0..self.chart.series.len()).filter(|s| s % step != 0) {
+            chart_comments::left_out(out, Role::Series, &series_name(self.chart, s));
+        }
         for s in (0..self.chart.series.len()).step_by(step) {
             let name: String = series_name(self.chart, s);
             let (x, y): (f64, f64) =
@@ -943,26 +942,17 @@ impl<'a> Scene<'a> {
             } else {
                 ((x + gap, y + self.axis_seat(face)), Anchor::Left)
             };
-            // One that prints whole stays on the chart, over the plot, and is
-            // set smaller where it is longer than the chart.
-            let width: f64 = face.width(&name);
-            let (place, share): ((f64, f64), f64) = if self.chart.axis_details.whole_names {
-                let share: f64 = (frame_w / width.max(0.1)).min(1.0);
-                let before: f64 = if under { share * width / 2.0 } else { 0.0 };
-                let most: f64 = frame_w - (share * width - before);
-                ((place.0.min(most).max(before), place.1), share)
-            } else {
-                (place, 1.0)
-            };
+            chart_comments::begin(out, Role::Series, &name);
             write_text(
                 out,
                 place,
                 anchor,
-                share * width,
-                share * face.size,
+                face.width(&name),
+                face.size,
                 &attrs,
                 &escape_typst(&name),
             );
+            chart_comments::end(out);
         }
     }
 }

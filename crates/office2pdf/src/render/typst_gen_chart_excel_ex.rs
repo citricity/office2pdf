@@ -55,10 +55,6 @@ const LABELS_HEIGHT_SHARE: f64 = 0.3;
 /// The narrowest slot every label is shown in, over the size.
 const SHOWN_SLOT_EM: f64 = 0.9;
 
-/// The colour of a label that prints whole beside or across the mark that it
-/// does not fit in: seen on the chart's ground and on most marks.
-pub(in super::super) const OFF_MARK_TEXT: Color = Color::new(38, 38, 38);
-
 /// The plan of a chart laid out here.
 pub(super) fn plan_of(chart: &Chart) -> Option<&ChartExClassic> {
     match &chart.ex_plot {
@@ -167,12 +163,7 @@ fn set_whole(
     slot: f64,
     frame_h: f64,
 ) -> (Setting, Vec<String>) {
-    let widest_word: f64 = (texts.iter().flat_map(|text| text.split_whitespace()))
-        .map(|word| face.width(word) + 0.01)
-        .fold(0.0, f64::max);
-    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h)
-        .max(4.0 * face.size)
-        .max(widest_word.min(WHOLE_WORD_SHARE * frame_h));
+    let longest: f64 = (LABELS_HEIGHT_SHARE * frame_h).max(4.0 * face.size);
     let fits: bool = match setting {
         Setting::Turned(deg) => {
             let turn: f64 = deg.to_radians();
@@ -201,6 +192,8 @@ fn set_whole(
 /// The legend: its entries' names and paints.
 struct ExLegend<'a> {
     entries: Vec<(String, String, String)>,
+    /// Each entry's name as the chart holds it, before it is cut.
+    names: Vec<String>,
     /// The lines of each name where names print whole; its entry holds the
     /// widest of them then.
     whole: Vec<Vec<String>>,
@@ -248,6 +241,7 @@ impl<'a> ExLegend<'a> {
         };
         let longest: f64 = room - LEGEND_KEY_PT - LEGEND_KEY_GAP_PT;
         let mut whole: Vec<Vec<String>> = Vec::new();
+        let names: Vec<String> = entries.iter().map(|(name, _, _)| name.clone()).collect();
         for (name, _, _) in &mut entries {
             if chart.axis_details.whole_names {
                 let lines: Vec<String> = flowed_lines(name, longest.max(2.0 * face.size), &face);
@@ -264,6 +258,7 @@ impl<'a> ExLegend<'a> {
         };
         (!entries.is_empty()).then_some(ExLegend {
             entries,
+            names,
             whole,
             face,
             row_pad,
@@ -313,6 +308,7 @@ impl<'a> ExLegend<'a> {
                 Some(lines) => lines,
                 None => std::slice::from_ref(name),
             };
+            chart_comments::begin(out, Role::Legend, &self.names[index]);
             for (number, line) in lines.iter().enumerate() {
                 write_text(
                     out,
@@ -327,6 +323,7 @@ impl<'a> ExLegend<'a> {
                     &escape_typst(line),
                 );
             }
+            chart_comments::end(out);
         };
         let most_lines: usize = self.whole.iter().map(Vec::len).max().unwrap_or(1).max(1);
         // The lines below the first, which stand at most over half the chart.
@@ -717,7 +714,10 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
             (category_face.line / canvas.band()).ceil().max(1.0) as usize
         };
         // The bars run upwards, so the first category is the last one here.
+        let last: usize = side_names.len().saturating_sub(1);
+        note_skipped_categories(out, chart, |index| (last - index).is_multiple_of(step));
         for (from_top, name) in side_names.iter().rev().enumerate().step_by(step) {
+            begin_category(out, chart, last - from_top);
             // Whole names take as many lines as they need, over one another
             // where a bar is lower than that.
             let lines: Vec<&str> = name.lines().collect();
@@ -741,6 +741,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, plan: &ChartExClassic, f
                     &escape_category_axis_label(line),
                 );
             }
+            chart_comments::end(out);
         }
     }
     write_names(out, &canvas, &category_face, &setting, &names, &attrs);
@@ -807,7 +808,11 @@ fn write_names(
         Setting::Rows(_) | Setting::Whole(_) => 1,
         Setting::Turned(_) => (SHOWN_SLOT_EM * face.size / canvas.band()).ceil().max(1.0) as usize,
     };
+    if !names.is_empty() {
+        note_skipped_categories(out, canvas.chart, |index| index % step == 0);
+    }
     for (index, name) in names.iter().enumerate().step_by(step) {
+        begin_category(out, canvas.chart, index);
         let x: f64 = canvas.category_x(index);
         match setting {
             Setting::Rows(rows) => {
@@ -856,6 +861,7 @@ fn write_names(
                 );
             }
         }
+        chart_comments::end(out);
     }
 }
 
@@ -925,15 +931,13 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
             };
             let label = labels::PointLabel::new(chart, series, index, &text, canvas.frame);
             let middle: (f64, f64) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            let fits: bool = label.text_h <= rect.h && label.text_w <= rect.w;
-            let place: (f64, f64) = if canvas.horizontal && fits {
-                middle
-            } else if canvas.horizontal {
-                if !chart.axis_details.whole_names {
+            let place: (f64, f64) = if canvas.horizontal {
+                if label.text_h > rect.h || label.text_w > rect.w {
+                    let bar: (f64, f64, f64, f64) = (rect.x, rect.y, rect.w, rect.h);
+                    chart_comments::left_out_of(out, &text.text, bar);
                     continue;
                 }
-                let half: f64 = label.text_w / 2.0;
-                (rect.right() + CLEARANCE_PT + half, middle.1)
+                middle
             } else {
                 let falls: bool = match plan.running.get(index).copied().flatten() {
                     Some((start, end)) => end < start,
@@ -953,18 +957,10 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                 };
                 (middle.0, y)
             };
-            let place: (f64, f64) = if chart.axis_details.whole_names && label.moved.is_none() {
-                label.kept_inside(place, canvas.frame)
-            } else {
-                place
-            };
             // A label with its middle on a mark must stand out from it; that of
             // a lower column lies on the chart's own ground.
-            let on_mark: bool = if canvas.horizontal {
-                fits
-            } else {
-                plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1)
-            };
+            let on_mark: bool = canvas.horizontal
+                || plan.labels_inside && (rect.y..=rect.bottom()).contains(&place.1);
             let color: Option<Color> = on_mark
                 .then(|| {
                     let behind: Color = series
@@ -975,9 +971,6 @@ fn write_labels(out: &mut String, canvas: &Canvas, plan: &ChartExClassic) {
                     labels::readable_color(chart, series, behind)
                 })
                 .flatten();
-            // Its own colour may be meant for the bar it does not fit in.
-            let color: Option<Color> =
-                color.or((canvas.horizontal && !fits).then_some(OFF_MARK_TEXT));
             let Some(color) = color else {
                 label.write(out, place, middle);
                 continue;

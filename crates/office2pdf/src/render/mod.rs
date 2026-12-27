@@ -1,3 +1,6 @@
+pub(crate) mod chart_comments;
+#[cfg(feature = "pdf-ops")]
+mod chart_comments_pdf;
 mod clipped_text;
 mod cmyk_pictures;
 mod cmyk_profile;

@@ -63,25 +63,23 @@ include_hidden_columns: boolean,
  */
 print_full_cell_text: boolean, 
 /**
- * Print the names in PPTX, XLSX and DOCX charts whole where Office cuts
- * them short with an ellipsis or leaves them out for want of room, so
- * that they can be searched and redacted: the names of categories and
- * series on the axes, in the legend and in a data table, and the labels
- * in treemaps, sunbursts, funnels and maps. They go on over more lines,
- * stand upright or, in the last few, are set smaller, and may still
- * overlap other parts of the chart. A word wider than about half of the
- * chart may be broken over two lines.
+ * Add PDF comments with the whole names of PPTX, XLSX and DOCX charts
+ * where Office, and so the page, cuts them short or leaves them out for
+ * want of room, so that a program can find and redact them. The page
+ * itself prints as without the option: the comments draw nothing.
  *
- * Categories that the chart itself is set to skip print too. Dates that a
- * date axis leaves out between others do not, nor does what the chart's
- * author has deleted or hidden. Charts in XLSX and DOCX files are then
- * laid out as Office on Windows does, whatever `layout` says, and those in
- * DOCX files at the size the file states.
+ * A name cut short gets a comment of its own over what shows of it. The
+ * names left out of an axis or a legend share one comment over it, one
+ * name to a line, and one left out of a bar or of a piece of a treemap,
+ * a sunburst or a map has a comment over that. Each comment also holds
+ * the names as private data that other programs can rely on; the README
+ * describes it. What the author of the chart hid or deleted gets no
+ * comment, nor do the dates that a date axis leaves out between others.
  *
- * Defaults to `false`, matching Office. `include_hidden_objects` does the
- * same for PPTX charts, among other things.
+ * Needs the `pdf-ops` feature: a build without it refuses the conversion.
+ * Defaults to `false`.
  */
-print_full_chart_text: boolean, 
+chart_text_comments: boolean, 
 /**
  * Filter PPTX slides by range (1-indexed). If `None`, all visible slides
  * are included unless `include_hidden_slides` is enabled.

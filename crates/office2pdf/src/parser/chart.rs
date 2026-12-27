@@ -955,7 +955,6 @@ pub(super) fn parse_chart_xml_with_defaults(
                 title_paragraph_starts,
                 title_runs,
                 windows_worksheet: false,
-                flow_size: None,
                 on_slide: false,
                 ex_label_pt: None,
                 ex_line_pt: None,
@@ -5409,19 +5408,11 @@ fn parse_value_data(reader: &mut Reader<&[u8]>) -> ValueData {
     }
 }
 
-/// The longest side of a Word page, 22 inches.
-const MOST_EXTENT_EMU: f64 = 22.0 * 914_400.0;
-
-/// A chart in a Word file's body: the index of the body's child it is in, its
-/// relationship id and the size of its drawing in points.
-pub(crate) type ChartReference = (usize, String, Option<(f64, f64)>);
-
 /// Scan document.xml for chart relationship IDs.
 ///
-/// Returns one for each chart reference found in drawing elements, whose
-/// `<wp:extent>` states its size.
-pub(crate) fn scan_chart_references(xml: &str) -> Vec<ChartReference> {
-    let mut extent: Option<(f64, f64)> = None;
+/// Returns `(body_child_index, relationship_id)` tuples for each chart reference
+/// found in drawing elements.
+pub(crate) fn scan_chart_references(xml: &str) -> Vec<(usize, String)> {
     let mut results = Vec::new();
     let mut reader = Reader::from_str(xml);
 
@@ -5447,10 +5438,6 @@ pub(crate) fn scan_chart_references(xml: &str) -> Vec<ChartReference> {
                     depth_in_body += 1;
                 }
 
-                // Each drawing states its own size.
-                if matches!(name, b"inline" | b"anchor") {
-                    extent = None;
-                }
                 if name == b"graphicData" {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"uri"
@@ -5472,19 +5459,12 @@ pub(crate) fn scan_chart_references(xml: &str) -> Vec<ChartReference> {
                     depth_in_body -= 1;
                 }
 
-                if name == b"extent" {
-                    let side = |name: &[u8]| -> Option<f64> {
-                        let emu: f64 = xml_util::get_attr_str(e, name)?.parse().ok()?;
-                        (emu > 0.0 && emu <= MOST_EXTENT_EMU).then_some(emu / EMU_PER_POINT)
-                    };
-                    extent = side(b"cx").zip(side(b"cy"));
-                }
                 if in_graphic_data && name == b"chart" {
                     for attr in e.attributes().flatten() {
                         if attr.key.local_name().as_ref() == b"id"
                             && let Ok(val) = attr.normalized_value(OOXML_XML_VERSION)
                         {
-                            results.push((body_child_index, val.to_string(), extent));
+                            results.push((body_child_index, val.to_string()));
                         }
                     }
                 }

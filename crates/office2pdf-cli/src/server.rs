@@ -225,10 +225,10 @@ fn handle_convert_inner(
     {
         options.disable_text_effects = true;
     }
-    if let Some(full) = query.get("print_full_chart_text")
-        && (full == "true" || full == "1")
+    if let Some(comments) = query.get("chart_text_comments")
+        && (comments == "true" || comments == "1")
     {
-        options.print_full_chart_text = true;
+        options.chart_text_comments = true;
     }
 
     // Convert

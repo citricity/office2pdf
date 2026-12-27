@@ -422,8 +422,7 @@ fn collect_chart_elements<R: Read + std::io::Seek>(
         let mut chart: Chart = chart.clone();
         chart.axis_details.windows_worksheet = true;
         chart.axis_details.absent_is_true = absent_is_true;
-        chart.axis_details.whole_names =
-            choices.include_hidden_objects || choices.print_full_chart_text;
+        chart.axis_details.whole_names = choices.include_hidden_objects;
         elements.push(FixedElement {
             x,
             y,
@@ -3599,7 +3598,6 @@ impl MasterThemes {
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct SlideChoices {
     include_hidden_objects: bool,
-    print_full_chart_text: bool,
     shrink_overflowing_text: bool,
     straighten_wordart: bool,
     true_effect_colors: bool,
@@ -3614,7 +3612,6 @@ impl SlideChoices {
     pub(super) fn new(options: &ConvertOptions) -> Self {
         Self {
             include_hidden_objects: options.include_hidden_objects,
-            print_full_chart_text: options.print_full_chart_text,
             shrink_overflowing_text: options.shrink_overflowing_text,
             straighten_wordart: options.straighten_wordart,
             true_effect_colors: options.true_effect_colors,

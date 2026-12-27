@@ -285,7 +285,7 @@ struct ZipPreParseAssets {
 /// Build all pre-parse contexts from the DOCX ZIP in a single pass.
 /// Falls back to empty contexts if the ZIP cannot be opened, letting
 /// docx-rs produce a proper parse error downstream.
-fn build_zip_preparse_assets(data: &[u8], options: &ConvertOptions) -> ZipPreParseAssets {
+fn build_zip_preparse_assets(data: &[u8]) -> ZipPreParseAssets {
     match crate::parser::open_zip(data) {
         Ok(mut archive) => {
             let metadata = crate::parser::metadata::extract_metadata_from_zip(&mut archive);
@@ -323,11 +323,7 @@ fn build_zip_preparse_assets(data: &[u8], options: &ConvertOptions) -> ZipPrePar
                 TableStyleContext::from_xml(doc_xml.as_deref(), styles_xml.as_deref());
             let vml_text_boxes = VmlTextBoxContext::from_xml(doc_xml.as_deref());
             let math = build_math_context_from_xml(doc_xml.as_deref());
-            let chart_ctx = build_chart_context_from_xml(
-                doc_xml.as_deref(),
-                options.print_full_chart_text,
-                &mut archive,
-            );
+            let chart_ctx = build_chart_context_from_xml(doc_xml.as_deref(), &mut archive);
             let column_layouts = doc_xml
                 .as_deref()
                 .map(scan_column_layouts)
@@ -456,7 +452,7 @@ impl Parser for DocxParser {
     fn parse(
         &self,
         data: &[u8],
-        options: &ConvertOptions,
+        _options: &ConvertOptions,
     ) -> Result<(Document, Vec<ConvertWarning>), ConvertError> {
         let (expanded, mut warnings) = super::docx_alt_chunk::expand(data)?;
         let data = expanded.as_ref();
@@ -482,7 +478,7 @@ impl Parser for DocxParser {
             ligatures,
             default_language,
             styles_part_is_present,
-        } = build_zip_preparse_assets(data, options);
+        } = build_zip_preparse_assets(data);
 
         warnings.append(&mut ctx.smartart.warnings);
 
