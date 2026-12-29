@@ -258,6 +258,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
     if labelled {
         let attrs: String = chart_category_text_attrs(chart);
         for (index, lines) in texts.iter().enumerate() {
+            begin_category(out, chart, index);
             let (x, y): (f64, f64) = place(index, 1.0);
             let (across, up): (f64, f64) = (turn(index).sin(), turn(index).cos());
             let (anchor, drop): (Anchor, f64) = if across.abs() > 1e-6 {
@@ -311,6 +312,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     &escape_category_axis_label(line),
                 );
             }
+            chart_comments::end(out);
         }
     }
     if !chart.value_axis_deleted && !details.value_labels_hidden {

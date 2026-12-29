@@ -297,6 +297,8 @@ pub(super) fn convert_bytes(
     options: &ConvertOptions,
 ) -> Result<ConvertResult, ConvertError> {
     catch_panic(|| {
+        render::chart_comments::check_built_in(options.chart_text_comments)?;
+        let _comments = render::chart_comments::enter(options.chart_text_comments);
         let plain = render::plain_text::enter(options.disable_text_effects);
         let mut result = convert_bytes_inner(data, format, options)?;
         if let Some(detail) = plain.unseen().detail() {

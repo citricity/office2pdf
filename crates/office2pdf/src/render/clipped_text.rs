@@ -35,21 +35,29 @@
 //! such as a space). Runs set vertically, where a glyph advances down the
 //! line, are left as placed.
 
-use typst::layout::{Abs, Em, Frame, FrameItem, Point, Size, Transform};
+use typst::layout::{Abs, Em, Frame, FrameItem, GroupItem, Point, Size, Transform};
 use typst::text::{Glyph, TextItem};
 use typst::visualize::CurveItem;
 use typst_layout::Page;
 
 /// An axis-aligned box in page points.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Bounds {
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
+pub(super) struct Bounds {
+    pub(super) x0: f64,
+    pub(super) y0: f64,
+    pub(super) x1: f64,
+    pub(super) y1: f64,
 }
 
 impl Bounds {
+    /// A clip that lets everything through.
+    pub(super) const ALL: Self = Self {
+        x0: f64::NEG_INFINITY,
+        y0: f64::NEG_INFINITY,
+        x1: f64::INFINITY,
+        y1: f64::INFINITY,
+    };
+
     fn of_points(points: impl IntoIterator<Item = Point>) -> Option<Self> {
         let mut bounds: Option<Self> = None;
         for point in points {
@@ -77,7 +85,7 @@ impl Bounds {
 
     /// The overlap of two boxes; an empty overlap keeps its inverted
     /// extent, so nothing can lie inside it.
-    fn intersect(self, other: Self) -> Self {
+    pub(super) fn intersect(self, other: Self) -> Self {
         Self {
             x0: self.x0.max(other.x0),
             y0: self.y0.max(other.y0),
@@ -86,9 +94,19 @@ impl Bounds {
         }
     }
 
+    /// The box round both.
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
     /// Whether `self` lies wholly outside `clip`. Touching an edge counts as
     /// outside: a box that only meets the clip's boundary paints nothing.
-    fn wholly_outside(self, clip: Self) -> bool {
+    pub(super) fn wholly_outside(self, clip: Self) -> bool {
         self.x1 <= clip.x0 || self.x0 >= clip.x1 || self.y1 <= clip.y0 || self.y0 >= clip.y1
     }
 }
@@ -96,15 +114,33 @@ impl Bounds {
 /// Drop every glyph that no clip lets show, on every page.
 pub(super) fn drop_clipped_glyphs(pages: &mut [Page]) {
     for page in pages.iter_mut() {
-        let size: Size = page.frame.size();
-        let page_box = Bounds {
-            x0: 0.0,
-            y0: 0.0,
-            x1: size.x.to_pt(),
-            y1: size.y.to_pt(),
-        };
-        strip_frame(&mut page.frame, Transform::identity(), page_box);
+        let clip: Bounds = page_box(page);
+        strip_frame(&mut page.frame, Transform::identity(), clip);
     }
+}
+
+pub(super) fn page_box(page: &Page) -> Bounds {
+    let size: Size = page.frame.size();
+    Bounds {
+        x0: 0.0,
+        y0: 0.0,
+        x1: size.x.to_pt(),
+        y1: size.y.to_pt(),
+    }
+}
+
+/// What a group painted under `inner` shows of what `clip` lets through;
+/// `None` for an empty or non-finite clip curve.
+pub(super) fn clip_of(group: &GroupItem, inner: Transform, clip: Bounds) -> Option<Bounds> {
+    let Some(curve) = &group.clip else {
+        return Some(clip);
+    };
+    let points = curve.0.iter().flat_map(|segment| match segment {
+        CurveItem::Move(p) | CurveItem::Line(p) => vec![*p],
+        CurveItem::Cubic(a, b, c) => vec![*a, *b, *c],
+        CurveItem::Close => vec![],
+    });
+    Bounds::of_points(points.map(|p| p.transform_inf(inner))).map(|curve| clip.intersect(curve))
 }
 
 /// Strip `frame`, painted under `transform` and `clip`; whether anything in
@@ -117,21 +153,10 @@ fn strip_frame(frame: &mut Frame, transform: Transform, clip: Bounds) -> bool {
         match item {
             FrameItem::Group(group) => {
                 let inner: Transform = at.pre_concat(group.transform);
-                let inner_clip: Bounds = match &group.clip {
-                    Some(curve) => {
-                        let points = curve.0.iter().flat_map(|segment| match segment {
-                            CurveItem::Move(p) | CurveItem::Line(p) => vec![*p],
-                            CurveItem::Cubic(a, b, c) => vec![*a, *b, *c],
-                            CurveItem::Close => vec![],
-                        });
-                        match Bounds::of_points(points.map(|p| p.transform_inf(inner))) {
-                            Some(curve_box) => clip.intersect(curve_box),
-                            // An empty or non-finite clip curve: keep what is
-                            // inside it rather than guess what it hides.
-                            None => continue,
-                        }
-                    }
-                    None => clip,
+                // Keep what is inside an empty or non-finite clip curve rather
+                // than guess what it hides.
+                let Some(inner_clip) = clip_of(group, inner, clip) else {
+                    continue;
                 };
                 let mut group = group.clone();
                 if strip_frame(&mut group.frame, inner, inner_clip) {
@@ -181,28 +206,16 @@ fn strip_frame(frame: &mut Frame, transform: Transform, clip: Bounds) -> bool {
     true
 }
 
-/// The runs of `text` that keep at least one glyph, each with its offset
-/// along the run from the item's origin, or `None` when every glyph stays.
-fn strip_text(text: &TextItem, transform: Transform, clip: Bounds) -> Option<Vec<(Abs, TextItem)>> {
-    if text.glyphs.is_empty()
-        || text
-            .glyphs
-            .iter()
-            .any(|glyph| glyph.y_advance != Em::zero())
-    {
-        return None;
-    }
+/// The corners of each glyph's ink box, from the origin of `text`: the box
+/// between the ascender and the descender for one without an outline.
+pub(super) fn glyph_inks(text: &TextItem) -> impl Iterator<Item = [Point; 4]> + '_ {
     let size: Abs = text.size;
     let metrics = text.font.metrics();
-    let units_per_em: f64 = text.font.units_per_em();
-    let mut pens: Vec<Abs> = Vec::with_capacity(text.glyphs.len());
-    let mut shows: Vec<bool> = Vec::with_capacity(text.glyphs.len());
-    let mut pen: Abs = Abs::zero();
-    for glyph in &text.glyphs {
-        pens.push(pen);
-        let x: f64 = (pen + glyph.x_offset.at(size)).to_pt();
-        let y: f64 = -glyph.y_offset.at(size).to_pt();
-        let scale: f64 = size.to_pt() / units_per_em;
+    let scale: f64 = size.to_pt() / text.font.units_per_em();
+    let mut pen: Point = Point::zero();
+    text.glyphs.iter().map(move |glyph| {
+        let x: f64 = (pen.x + glyph.x_offset.at(size)).to_pt();
+        let y: f64 = -(pen.y + glyph.y_offset.at(size)).to_pt();
         let (left, top, right, bottom) = match text
             .font
             .ttf()
@@ -221,20 +234,24 @@ fn strip_text(text: &TextItem, transform: Transform, clip: Bounds) -> Option<Vec
                 -metrics.descender.at(size).to_pt(),
             ),
         };
-        let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
-            .map(|(dx, dy)| Point::new(Abs::pt(x + dx), Abs::pt(y + dy)).transform_inf(transform));
-        let shown: bool = match Bounds::of_points(corners) {
-            Some(ink_box) => !ink_box.wholly_outside(clip),
-            None => true,
-        };
-        shows.push(shown);
+        pen.x += glyph.x_advance.at(size);
+        pen.y += glyph.y_advance.at(size);
+        [(left, top), (right, top), (left, bottom), (right, bottom)]
+            .map(|(dx, dy)| Point::new(Abs::pt(x + dx), Abs::pt(y + dy)))
+    })
+}
+
+/// The runs of `text` that keep at least one glyph, each with its offset
+/// along the run from the item's origin, or `None` when every glyph stays.
+fn strip_text(text: &TextItem, transform: Transform, clip: Bounds) -> Option<Vec<(Abs, TextItem)>> {
+    let keeps: Vec<bool> = kept_glyphs(text, transform, clip)?;
+    let size: Abs = text.size;
+    let mut pens: Vec<Abs> = Vec::with_capacity(text.glyphs.len());
+    let mut pen: Abs = Abs::zero();
+    for glyph in &text.glyphs {
+        pens.push(pen);
         pen += glyph.x_advance.at(size);
     }
-    if shows.iter().all(|shown| *shown) {
-        return None;
-    }
-
-    let keeps: Vec<bool> = keep_whole_words(text, &shows);
     let mut parts: Vec<(Abs, TextItem)> = Vec::new();
     let mut start: Option<usize> = None;
     for index in 0..=text.glyphs.len() {
@@ -249,6 +266,29 @@ fn strip_text(text: &TextItem, transform: Transform, clip: Bounds) -> Option<Vec
         }
     }
     Some(parts)
+}
+
+/// Which glyphs of `text` the PDF keeps, or `None` when it keeps all.
+pub(super) fn kept_glyphs(
+    text: &TextItem,
+    transform: Transform,
+    clip: Bounds,
+) -> Option<Vec<bool>> {
+    if text.glyphs.is_empty()
+        || text
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.y_advance != Em::zero())
+    {
+        return None;
+    }
+    let shows: Vec<bool> = glyph_inks(text)
+        .map(|ink| {
+            let corners = ink.map(|point| point.transform_inf(transform));
+            Bounds::of_points(corners).is_none_or(|ink| !ink.wholly_outside(clip))
+        })
+        .collect();
+    (!shows.iter().all(|shown| *shown)).then(|| keep_whole_words(text, &shows))
 }
 
 /// Which glyphs stay: every glyph that shows, and the rest of each word whose

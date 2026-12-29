@@ -225,6 +225,11 @@ fn handle_convert_inner(
     {
         options.disable_text_effects = true;
     }
+    if let Some(comments) = query.get("chart_text_comments")
+        && (comments == "true" || comments == "1")
+    {
+        options.chart_text_comments = true;
+    }
 
     // Convert
     let result =

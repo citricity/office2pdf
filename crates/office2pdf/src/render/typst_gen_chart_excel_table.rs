@@ -298,10 +298,12 @@ impl<'a> DataTable<'a> {
             } else {
                 0.0
             };
+            begin_category(out, chart, column);
             for (number, line) in lines.iter().enumerate() {
                 let y: f64 = top + first + drop + number as f64 * face.line;
                 set(out, (centre(column), y), Anchor::Center, line);
             }
+            chart_comments::end(out);
         }
         let mut row_tops: Vec<f64> = Vec::with_capacity(self.rows.len());
         let mut row_top: f64 = body;
@@ -320,17 +322,23 @@ impl<'a> DataTable<'a> {
                     &attrs,
                 );
             } else if row.name.is_empty() {
+                chart_comments::begin(out, Role::Legend, &entry.name);
                 set(
                     out,
                     (left + NAME_LEAD_PT, baseline),
                     Anchor::Left,
                     &entry.name,
                 );
+                chart_comments::end(out);
             }
             let name_middle: f64 = left + self.name_x() + face.widest(&row.name) / 2.0;
-            for (number, line) in row.name.iter().enumerate() {
-                let y: f64 = baseline + number as f64 * face.line;
-                set(out, (name_middle, y), Anchor::Center, line);
+            if !row.name.is_empty() {
+                chart_comments::begin(out, Role::Legend, &entry.name);
+                for (number, line) in row.name.iter().enumerate() {
+                    let y: f64 = baseline + number as f64 * face.line;
+                    set(out, (name_middle, y), Anchor::Center, line);
+                }
+                chart_comments::end(out);
             }
             let baseline: f64 = baseline + (self.height_of(row) - self.row_h()) / 2.0;
             let series: &crate::ir::ChartSeries = &chart.series[row.series];

@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::{ChartAreaFill, ChartAreaOutline, DataLabelPosition, MarkerSymbol};
+use crate::render::chart_comments::{self, Role};
 use crate::render::font_subst;
 
 #[path = "typst_gen_chart_excel.rs"]
@@ -219,6 +220,8 @@ fn generate_chart_in_with_sheet_origin(
         out.push_str("#[\n");
         out.push_str(scope);
     }
+    let size: (f64, f64) = frame.unwrap_or_else(|| chart_axis_extent(chart));
+    chart_comments::start_chart(out, chart, size);
     generate_chart_body(out, chart, frame, sheet_frame_origin_pt);
     if font_scope.is_some() {
         out.push_str("]\n");
@@ -1371,6 +1374,31 @@ fn formatted_category_axis_label(chart: &Chart, category: &str) -> String {
             umya_spreadsheet::helper::number_format::to_formatted_string(category, format)
         }
         None => category.to_string(),
+    }
+}
+
+/// Mark the start of a category's label for [`chart_comments`], which
+/// [`chart_comments::end`] ends.
+fn begin_category(out: &mut String, chart: &Chart, index: usize) {
+    if chart_comments::is_on()
+        && let Some(category) = chart.categories.get(index)
+    {
+        let whole: String = formatted_category_axis_label(chart, category);
+        chart_comments::begin(out, Role::Category, &whole);
+    }
+}
+
+/// Tell [`chart_comments`] of the categories whose labels the axis leaves out.
+/// The dates that a date axis skips can be read off the ones beside them.
+fn note_skipped_categories(out: &mut String, chart: &Chart, shows: impl Fn(usize) -> bool) {
+    if !chart_comments::is_on() || chart.date_axis.is_some() {
+        return;
+    }
+    for (index, category) in chart.categories.iter().enumerate() {
+        let whole: String = formatted_category_axis_label(chart, category);
+        if !shows(index) && !whole.trim().is_empty() {
+            chart_comments::left_out(out, Role::Category, &whole);
+        }
     }
 }
 
@@ -8032,6 +8060,7 @@ fn generate_chart_axis(
             continue;
         }
         let category: &str = &formatted_category;
+        begin_category(out, chart, cat_index);
         if horizontal {
             let row_top: f64 = plot.dy + plot_h - (cat_index as f64 + 1.0) * row;
             let size_pt: f64 = chart_axis_text_pt(chart, chart.category_axis_text_style);
@@ -8142,6 +8171,7 @@ fn generate_chart_axis(
                 );
             }
         }
+        chart_comments::end(out);
     }
 
     // The axis lines and their major tick marks, drawn after the bars so they
@@ -8459,6 +8489,7 @@ fn generate_chart_axis(
                 fill
             )
         };
+        chart_comments::begin(out, Role::Legend, name);
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, box[{key_markup}#h({}pt)#text(size: {}pt{})[{}]])",
@@ -8469,6 +8500,7 @@ fn generate_chart_axis(
             chart_legend_text_attrs(chart),
             escape_typst(name)
         );
+        chart_comments::end(out);
     }
 
     if let Some(layout) = &data_table {
@@ -9258,6 +9290,7 @@ fn generate_chart_line_plot(
         let date_labels: Option<Vec<bool>> = date_axis_labels_shown(chart, plot_w);
         let crowded: Option<CrowdedCategoryLabels> = crowded_plan(plot_w);
         let step: usize = crowded.map_or(1, |plan| plan.step);
+        note_skipped_categories(out, chart, |index| index % step == 0);
         for (index, category) in chart.categories.iter().enumerate() {
             if date_labels
                 .as_ref()
@@ -9271,6 +9304,7 @@ fn generate_chart_line_plot(
                 continue;
             }
             let category: &str = &formatted_category;
+            begin_category(out, chart, index);
             if vertical_band.is_some() || crowded.is_some_and(|plan| plan.turned) {
                 let centre_x: f64 = category_x(index);
                 if chart.axis_details.category_axis_on_top {
@@ -9278,6 +9312,7 @@ fn generate_chart_line_plot(
                 } else {
                     write_vertical_category_label(out, chart, category, centre_x, plot_y + plot_h);
                 }
+                chart_comments::end(out);
                 continue;
             }
             // Centring the box on the band keeps the text centred on
@@ -9304,6 +9339,7 @@ fn generate_chart_line_plot(
                 chart_category_text_attrs(chart),
                 escape_category_axis_label(category)
             );
+            chart_comments::end(out);
         }
     }
 
@@ -9597,6 +9633,7 @@ fn generate_chart_line_plot(
         } else {
             line_legend_key(s_index, s, &color, chart_legend_text_pt(chart))
         };
+        chart_comments::begin(out, Role::Legend, name);
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, box[{key}#h({}pt)#text(size: {}pt{})[{}]])",
@@ -9607,6 +9644,7 @@ fn generate_chart_line_plot(
             chart_legend_text_attrs(chart),
             escape_typst(name)
         );
+        chart_comments::end(out);
     }
 
     if let Some(layout) = &line_table {
@@ -10009,6 +10047,7 @@ fn generate_chart_radar_plot(
             let a: f64 = angle(index);
             let label_x: f64 = centre_x + (radius + GAP) * a.cos();
             let label_y: f64 = centre_y + (radius + GAP) * a.sin();
+            begin_category(out, chart, index);
             // The box is centred on the point outside the spoke, so a label at
             // the left of the web grows leftwards and one at the right grows
             // rightwards rather than every label running off one side.
@@ -10023,6 +10062,7 @@ fn generate_chart_radar_plot(
                 weight,
                 escape_category_axis_label(category)
             );
+            chart_comments::end(out);
         }
     }
 
@@ -10066,6 +10106,7 @@ fn generate_chart_radar_plot(
             );
             let key: String =
                 line_legend_key(series_index, series, &color, chart_legend_text_pt(chart));
+            chart_comments::begin(out, Role::Legend, name);
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, box[{key}#h({}pt)#text(size: {}pt{})[{}]])",
@@ -10076,6 +10117,7 @@ fn generate_chart_radar_plot(
                 chart_legend_text_attrs(chart),
                 escape_typst(name)
             );
+            chart_comments::end(out);
         }
     }
 
@@ -10311,6 +10353,7 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
                 horizontal_x_shift: 0.0,
             },
         );
+        chart_comments::begin(out, Role::Legend, category);
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, box[#box(width: 9pt, height: 9pt, fill: {})#h({}pt)#text(size: {}pt{})[{}]])",
@@ -10322,6 +10365,7 @@ fn generate_chart_pie_plot(out: &mut String, chart: &Chart, frame: Option<(f64, 
             chart_legend_text_attrs(chart),
             escape_typst(category)
         );
+        chart_comments::end(out);
     }
 
     write_chart_user_shapes(

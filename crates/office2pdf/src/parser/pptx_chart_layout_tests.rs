@@ -3341,3 +3341,353 @@ fn whole_names_beside_a_plot_keep_their_words() {
         assert!(has_label(&source, word), "{side} {layout}");
     }
 }
+
+/// The private data of a comment of `chart_text_comments`, with its text, its
+/// box and the page's letters.
+#[cfg(feature = "pdf-ops")]
+struct ChartComment {
+    data: lopdf::Dictionary,
+    wording: String,
+    rect: [f32; 4],
+}
+
+#[cfg(feature = "pdf-ops")]
+impl ChartComment {
+    fn name(&self, key: &str) -> &str {
+        std::str::from_utf8(self.data.get(key.as_bytes()).unwrap().as_name().unwrap()).unwrap()
+    }
+
+    fn whole(&self) -> Vec<String> {
+        let names = self.data.get(b"FullText").unwrap().as_array().unwrap();
+        (names.iter().map(lopdf::decode_text_string))
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn shown(&self) -> String {
+        lopdf::decode_text_string(self.data.get(b"VisibleText").unwrap()).unwrap()
+    }
+
+    /// What the ranges take from the whole name.
+    fn in_ranges(&self) -> String {
+        let ends = self.data.get(b"VisibleRanges").unwrap().as_array().unwrap();
+        let ends: Vec<usize> = (ends.iter())
+            .map(|end| end.as_i64().unwrap() as usize)
+            .collect();
+        let whole: Vec<char> = self.whole()[0].chars().collect();
+        (ends.chunks(2))
+            .flat_map(|range| &whole[range[0]..range[1]])
+            .collect()
+    }
+}
+
+/// The comments of the PDF of a deck, and its text without white space.
+#[cfg(feature = "pdf-ops")]
+fn commented_with(deck: &[u8], options: &ConvertOptions) -> (Vec<ChartComment>, String) {
+    let pdf: Vec<u8> = crate::convert_bytes(deck, crate::config::Format::Pptx, options)
+        .unwrap()
+        .pdf;
+    let document = lopdf::Document::load_mem(&pdf).unwrap();
+    let page: lopdf::ObjectId = document.get_pages()[&1];
+    let mut comments: Vec<ChartComment> = Vec::new();
+    for annotation in document.get_page_annotations(page).unwrap() {
+        let Ok(data) = annotation.get(b"Office2PDF_ChartText") else {
+            continue;
+        };
+        assert_eq!(
+            annotation.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"Square"
+        );
+        assert_eq!(annotation.get(b"F").unwrap().as_i64().unwrap(), 132);
+        let rect = annotation.get(b"Rect").unwrap().as_array().unwrap();
+        let rect: Vec<f32> = rect.iter().map(|side| side.as_float().unwrap()).collect();
+        comments.push(ChartComment {
+            data: data.as_dict().unwrap().clone(),
+            // ASCII here; `decode_text_string` would drop the line breaks.
+            wording: String::from_utf8(
+                annotation
+                    .get(b"Contents")
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap(),
+            rect: rect.try_into().unwrap(),
+        });
+    }
+    let mut text: String = document.extract_text(&[1]).unwrap();
+    text.retain(|letter| !letter.is_whitespace());
+    (comments, text)
+}
+
+#[cfg(feature = "pdf-ops")]
+fn commented(deck: &[u8]) -> (Vec<ChartComment>, String) {
+    let options = ConvertOptions {
+        chart_text_comments: true,
+        ..ConvertOptions::default()
+    };
+    commented_with(deck, &options)
+}
+
+/// A name cut short has a comment that tells which of its letters show, and
+/// those are in the page's text in that order.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn a_comment_tells_what_shows_of_a_cut_name() {
+    for family in [COLUMNS, BARS] {
+        let xml: String = chart_xml(2, family, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+        let (comments, text) = commented(&deck(&xml, None));
+        assert_eq!(comments.len(), 9, "{family:?}");
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        for comment in &comments {
+            assert_eq!(
+                (comment.name("Kind"), comment.name("Role")),
+                ("Cut", "Category")
+            );
+            assert_eq!(comment.data.get(b"Version").unwrap().as_i64().unwrap(), 1);
+            assert_eq!(comment.whole(), [LONG_NAME]);
+            assert_eq!(comment.wording, format!("Full axis text: {LONG_NAME}"));
+            let shown: String = comment.shown();
+            assert!(LONG_NAME.starts_with(&shown) && shown.len() < LONG_NAME.len());
+            assert_eq!(comment.in_ranges(), shown);
+            let ellipsis: bool = comment
+                .data
+                .get(b"AddedEllipsis")
+                .unwrap()
+                .as_bool()
+                .unwrap();
+            let mut drawn: String = shown.split_whitespace().collect();
+            drawn.extend(ellipsis.then_some('\u{2026}'));
+            assert_eq!(text.matches(&drawn).count(), 9, "{drawn}");
+            boxes.push(comment.rect);
+        }
+        // Each box holds its own label: the middle of none is in another's.
+        for (at, [x0, y0, x1, y1]) in boxes.iter().enumerate() {
+            let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let holds = |b: &&[f32; 4]| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y);
+            // Turned labels stand close, so their upright boxes overlap.
+            if family == BARS {
+                assert_eq!(boxes.iter().filter(holds).count(), 1, "{at}");
+            }
+            assert!(*x0 >= 120.0 && *x1 <= 600.0 && x0 < x1 && y0 < y1);
+        }
+    }
+}
+
+/// The option changes nothing but the comments, and without it there are none.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn chart_comments_leave_the_page_alone() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+    let deck: Vec<u8> = deck(&xml, None);
+    let contents = |options: &ConvertOptions| {
+        let pdf = crate::convert_bytes(&deck, crate::config::Format::Pptx, options).unwrap();
+        let document = lopdf::Document::load_mem(&pdf.pdf).unwrap();
+        let page: lopdf::ObjectId = document.get_pages()[&1];
+        document.get_page_content(page)
+    };
+    let with = ConvertOptions {
+        chart_text_comments: true,
+        ..ConvertOptions::default()
+    };
+    assert_eq!(contents(&with), contents(&ConvertOptions::default()));
+    assert!(
+        commented_with(&deck, &ConvertOptions::default())
+            .0
+            .is_empty()
+    );
+}
+
+/// The names that a legend has no room for share a comment over the others;
+/// one that its author deleted is in none.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn names_left_out_of_a_legend_share_a_comment() {
+    let all: Vec<String> = (0..60).map(|at| format!("Entry {at}x")).collect();
+    let entry = r#"<c:legendEntry><c:idx val="59"/><c:delete val="1"/></c:legendEntry>"#;
+    let xml: String = chart_xml(2, COLUMNS, &names(&["A", "B"]), &[1.0; 2], 14)
+        .replace("</c:plotArea>", &legend("r", entry));
+    let from: usize = xml.find("<c:ser>").unwrap();
+    let to: usize = xml.find("</c:ser>").unwrap() + "</c:ser>".len();
+    let series: String = (all.iter().enumerate())
+        .map(|(at, name)| {
+            let name = format!("<c:tx><c:v>{name}</c:v></c:tx>");
+            let order = format!(r#"<c:idx val="{at}"/><c:order val="{at}"/>{name}"#);
+            xml[from..to].replace(r#"<c:idx val="0"/><c:order val="0"/>"#, &order)
+        })
+        .collect();
+    let xml: String = format!("{}{series}{}", &xml[..from], &xml[to..]);
+    let (comments, text) = commented(&deck(&xml, None));
+    assert_eq!(comments.len(), 1);
+    let comment = &comments[0];
+    assert_eq!(
+        (comment.name("Kind"), comment.name("Role")),
+        ("Dropped", "Legend")
+    );
+    assert!(comment.data.get(b"VisibleText").is_err());
+    let left_out: Vec<String> = comment.whole();
+    assert!(!left_out.is_empty());
+    assert!(!left_out.contains(&all[59]) && !text.contains("Entry59x"));
+    for (at, name) in all[..59].iter().enumerate() {
+        let shows: bool = text.contains(&format!("Entry{at}x"));
+        assert_ne!(shows, left_out.iter().any(|left| left == name), "{name}");
+    }
+    let wording = "Full legend text, not shown for lack of room:\n";
+    assert_eq!(comment.wording, format!("{wording}{}", left_out.join("\n")));
+}
+
+/// A label that a piece of a treemap or a sunburst has no room for has its
+/// comment there.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn labels_left_out_of_a_piece_have_a_comment_on_it() {
+    let long = "Branch of a very long name that nothing holds in one line";
+    for layout in ["treemap", "sunburst"] {
+        let deck: Vec<u8> = extended_deck(layout);
+        let chart: String = part_text(&deck, "ppt/charts/chart1.xml").replace("Leaf0", long);
+        let deck: Vec<u8> = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+        let (comments, _) = commented(&deck);
+        let mut on = comments.iter().filter(|comment| comment.whole() == [long]);
+        let comment = on.next().expect(layout);
+        assert_eq!(
+            (comment.name("Kind"), comment.name("Role")),
+            ("Dropped", "Label")
+        );
+        let [x0, y0, x1, y1] = comment.rect;
+        assert!(x1 - x0 < 480.0 && y1 - y0 < 320.0 && on.next().is_none());
+    }
+}
+
+/// A tagged PDF, as PDF/UA wants it, names the comments in its structure, and
+/// PDF/A takes them.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn chart_comments_are_tagged_in_a_tagged_pdf() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+    let options = ConvertOptions {
+        chart_text_comments: true,
+        tagged: true,
+        ..ConvertOptions::default()
+    };
+    let pdf = crate::convert_bytes(&deck(&xml, None), crate::config::Format::Pptx, &options);
+    let document = lopdf::Document::load_mem(&pdf.unwrap().pdf).unwrap();
+    let root = document.catalog().unwrap().get(b"StructTreeRoot").unwrap();
+    let root = document
+        .get_dictionary(root.as_reference().unwrap())
+        .unwrap();
+    let (_, parents) = document
+        .dereference(root.get(b"ParentTree").unwrap())
+        .unwrap();
+    let places = parents
+        .as_dict()
+        .unwrap()
+        .get(b"Nums")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let page: lopdf::ObjectId = document.get_pages()[&1];
+    let annotations = document.get_page_annotations(page).unwrap();
+    assert_eq!(annotations.len(), 9);
+    for annotation in annotations {
+        let key = annotation.get(b"StructParent").unwrap();
+        let at: usize = places.chunks(2).position(|pair| pair[0] == *key).unwrap() * 2 + 1;
+        let place = document
+            .get_dictionary(places[at].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(place.get(b"S").unwrap().as_name().unwrap(), b"Annot");
+        let object = place
+            .get(b"K")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Obj")
+            .unwrap();
+        let object = document
+            .get_dictionary(object.as_reference().unwrap())
+            .unwrap();
+        assert_eq!(object.get(b"NM").unwrap(), annotation.get(b"NM").unwrap());
+    }
+}
+
+/// A large sheet is converted in parts, which are merged with their comments.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn chart_comments_survive_a_merge() {
+    let xml: String = chart_xml(2, COLUMNS, &names(&[LONG_NAME; 9]), &[3.0; 9], 18);
+    let options = ConvertOptions {
+        chart_text_comments: true,
+        ..ConvertOptions::default()
+    };
+    let deck: Vec<u8> = deck(&xml, None);
+    let pdf: Vec<u8> = crate::convert_bytes(&deck, crate::config::Format::Pptx, &options)
+        .unwrap()
+        .pdf;
+    let merged: Vec<u8> = crate::pdf_ops::merge(&[&pdf, &pdf]).unwrap();
+    let document = lopdf::Document::load_mem(&merged).unwrap();
+    let pages = document.get_pages();
+    assert_eq!(pages.len(), 2);
+    for page in pages.into_values() {
+        let annotations = document.get_page_annotations(page).unwrap();
+        let marked = |one: &&lopdf::Dictionary| one.has(b"Office2PDF_ChartText");
+        assert_eq!(annotations.into_iter().filter(marked).count(), 9);
+    }
+}
+
+/// A funnel's bar without a length has no room for its label, nor for a
+/// comment of its own.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn a_label_of_a_bar_without_length_has_a_comment() {
+    let series = r#"<cx:series layoutId="funnel"><cx:dataLabels><cx:visibility categoryName="1" value="0"/></cx:dataLabels><cx:dataId val="0"/></cx:series>"#;
+    let deck: Vec<u8> = extended_deck("funnel");
+    let chart: String = part_text(&deck, "ppt/charts/chart1.xml");
+    let from: usize = chart.find("<cx:series ").unwrap();
+    let to: usize = chart.find("</cx:series>").unwrap() + "</cx:series>".len();
+    let chart: String = format!("{}{series}{}", &chart[..from], &chart[to..])
+        .replace(r#"type="size""#, r#"type="val""#);
+    // The first value becomes nothing.
+    let at: usize = chart.find(r#"type="val""#).unwrap();
+    let value: usize = at + chart[at..].find(r#"<cx:pt idx="0">"#).unwrap() + 15;
+    let end: usize = value + chart[value..].find('<').unwrap();
+    let chart: String = format!("{}0{}", &chart[..value], &chart[end..]);
+    let deck: Vec<u8> = with_parts(&deck, &[("ppt/charts/chart1.xml", &chart)]);
+    let (comments, _) = commented(&deck);
+    let held: Vec<String> = comments.iter().flat_map(ChartComment::whole).collect();
+    assert!(held.contains(&"Leaf0".to_string()), "{held:?}");
+}
+
+/// A chart that hangs off its slide loses names there, whatever a copy of it
+/// on another slide shows.
+#[cfg(feature = "pdf-ops")]
+#[test]
+fn a_name_off_the_slide_has_a_comment() {
+    let xml: String = chart_xml(2, BARS, &names(&["North", "South", "West"]), &[3.0; 3], 18);
+    let deck: Vec<u8> = deck(&xml, None);
+    let whole: String = part_text(&deck, "ppt/slides/slide1.xml");
+    let off: String = whole.replace(r#"x="1524000""#, r#"x="-1524000""#);
+    let list: String = part_text(&deck, "ppt/presentation.xml").replace(
+        "</p:sldIdLst>",
+        r#"<p:sldId id="257" r:id="rId9"/></p:sldIdLst>"#,
+    );
+    let link =
+        format!(r#"<Relationship Id="rId9" Type="{RELS}/slide" Target="slides/slide2.xml"/>"#);
+    let links: String = part_text(&deck, "ppt/_rels/presentation.xml.rels")
+        .replace("</Relationships>", &format!("{link}</Relationships>"));
+    let (comments, text) = commented(&with_parts(
+        &deck,
+        &[
+            ("ppt/slides/slide1.xml", &off),
+            ("ppt/slides/slide2.xml", &whole),
+            (
+                "ppt/slides/_rels/slide2.xml.rels",
+                &part_text(&deck, "ppt/slides/_rels/slide1.xml.rels"),
+            ),
+            ("ppt/presentation.xml", &list),
+            ("ppt/_rels/presentation.xml.rels", &links),
+        ],
+    ));
+    assert!(!text.contains("North"));
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].whole(), ["North", "South", "West"]);
+}

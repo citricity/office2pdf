@@ -138,6 +138,10 @@ struct Cli {
     #[arg(long)]
     print_full_cell_text: bool,
 
+    /// Add PDF comments with the whole names of PPTX, XLSX and DOCX charts where Office cuts them short or leaves them out for want of room, for programs that search and redact the PDF; the page itself prints the same. Default: no comments
+    #[arg(long)]
+    chart_text_comments: bool,
+
     /// Let the XLSX header/footer field &Z print the input file's folder.
     /// Default: &Z prints nothing, so the PDF never shows where the input
     /// lives on this machine
@@ -473,6 +477,7 @@ fn build_convert_options(
         include_hidden_rows: cli.include_hidden_rows,
         include_hidden_columns: cli.include_hidden_columns,
         print_full_cell_text: cli.print_full_cell_text,
+        chart_text_comments: cli.chart_text_comments,
         pdf_standard,
         paper_size,
         default_paper_size: cli.default_paper.clone(),

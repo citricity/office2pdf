@@ -518,6 +518,22 @@ pub struct ConvertOptions {
     /// each run on its own), however far the line would reach. A cell that
     /// wraps prints its whole text either way.
     pub print_full_cell_text: bool,
+    /// Add PDF comments with the whole names of PPTX, XLSX and DOCX charts
+    /// where Office, and so the page, cuts them short or leaves them out for
+    /// want of room, so that a program can find and redact them. The page
+    /// itself prints as without the option: the comments draw nothing.
+    ///
+    /// A name cut short gets a comment of its own over what shows of it. The
+    /// names left out of an axis or a legend share one comment over it, one
+    /// name to a line, and one left out of a bar or of a piece of a treemap,
+    /// a sunburst or a map has a comment over that. Each comment also holds
+    /// the names as private data that other programs can rely on; the README
+    /// describes it. What the author of the chart hid or deleted gets no
+    /// comment, nor do the dates that a date axis leaves out between others.
+    ///
+    /// Needs the `pdf-ops` feature: a build without it refuses the conversion.
+    /// Defaults to `false`.
+    pub chart_text_comments: bool,
     /// Filter PPTX slides by range (1-indexed). If `None`, all visible slides
     /// are included unless `include_hidden_slides` is enabled.
     pub slide_range: Option<SlideRange>,

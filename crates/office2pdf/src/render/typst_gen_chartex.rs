@@ -576,10 +576,12 @@ fn write_treemap(out: &mut String, chart: &Chart, nodes: &[ChartTreeNode], plot:
     }
     // Excel lays each top-level branch's name over its top-left corner.
     for (node, cell) in nodes.iter().zip(&cells) {
-        if !node.children.is_empty()
-            && !node.label.is_empty()
-            && approx_text_w(&node.label, label_pt(chart)) <= cell.w
-        {
+        if node.children.is_empty() || node.label.is_empty() {
+            continue;
+        }
+        if approx_text_w(&node.label, label_pt(chart)) > cell.w {
+            chart_comments::left_out_of(out, &node.label, (cell.x, cell.y, cell.w, cell.h));
+        } else {
             write_label(
                 out,
                 chart,
@@ -619,10 +621,14 @@ fn write_treemap_node(out: &mut String, chart: &Chart, node: &ChartTreeNode, cel
         format_f64(cell.h),
         format_f64(separator_pt(chart)),
     );
-    if !node.label.is_empty()
-        && approx_text_w(&node.label, label_pt(chart)) + TREEMAP_LABEL_X_PT <= cell.w
-        && cell.h >= label_pt(chart) * 1.2
+    if node.label.is_empty() {
+        return;
+    }
+    if approx_text_w(&node.label, label_pt(chart)) + TREEMAP_LABEL_X_PT > cell.w
+        || cell.h < label_pt(chart) * 1.2
     {
+        chart_comments::left_out_of(out, &node.label, (cell.x, cell.y, cell.w, cell.h));
+    } else {
         write_label(
             out,
             chart,
@@ -767,13 +773,23 @@ fn write_sunburst_level(
         let lines: f64 = (approx_text_w(&node.label, label_pt(chart)) / width)
             .ceil()
             .max(1.0);
-        if !node.label.is_empty()
-            && lines <= SUNBURST_LABEL_LINES
-            && lines * label_pt(chart) * LINE_H_EM <= mid_radius * sweep.abs()
-        {
+        let middle: (f64, f64) = (
+            at.centre.0 + mid_radius * mid_angle.cos(),
+            at.centre.1 + mid_radius * mid_angle.sin(),
+        );
+        let arc: f64 = mid_radius * sweep.abs();
+        if node.label.is_empty() {
+            // The author wants none.
+        } else if lines > SUNBURST_LABEL_LINES || lines * label_pt(chart) * LINE_H_EM > arc {
+            // A square in the middle of the segment, which holds it all but
+            // where the segment is thinner than a point.
+            let side: f64 = at.ring.min(arc).max(1.0);
+            let square = (middle.0 - side / 2.0, middle.1 - side / 2.0, side, side);
+            chart_comments::left_out_of(out, &node.label, square);
+        } else {
             labels.push(RadialLabel {
-                x: at.centre.0 + mid_radius * mid_angle.cos(),
-                y: at.centre.1 + mid_radius * mid_angle.sin(),
+                x: middle.0,
+                y: middle.1,
                 angle_deg: radial_turn_deg(mid_angle),
                 width,
                 text: node.label.clone(),
@@ -957,6 +973,10 @@ fn write_region_map(out: &mut String, chart: &Chart, map: &ChartRegionMap, plot:
                 let text_pt: f64 = 7.0;
                 if approx_text_w(label, text_pt) <= (x1 - x0) && y1 - y0 >= text_pt {
                     labels.push(((x0 + x1) / 2.0, (y0 + y1) / 2.0, text_pt, label.clone()));
+                } else if x0 < x1 && y0 < y1 {
+                    chart_comments::left_out_of(out, label, (x0, y0, x1 - x0, y1 - y0));
+                } else {
+                    chart_comments::left_out(out, Role::Label, label);
                 }
             }
         }

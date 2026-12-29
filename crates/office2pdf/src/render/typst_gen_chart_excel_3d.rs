@@ -929,6 +929,9 @@ impl<'a> Scene<'a> {
         let foot = |back: f64| self.page([self.size[0], self.size[1], back]).1;
         let pitch: f64 = (foot(0.0) - foot(self.slot)).abs().max(0.1);
         let step: usize = (face.line / pitch).ceil().max(1.0) as usize;
+        for s in (0..self.chart.series.len()).filter(|s| s % step != 0) {
+            chart_comments::left_out(out, Role::Series, &series_name(self.chart, s));
+        }
         for s in (0..self.chart.series.len()).step_by(step) {
             let name: String = series_name(self.chart, s);
             let (x, y): (f64, f64) =
@@ -939,6 +942,7 @@ impl<'a> Scene<'a> {
             } else {
                 ((x + gap, y + self.axis_seat(face)), Anchor::Left)
             };
+            chart_comments::begin(out, Role::Series, &name);
             write_text(
                 out,
                 place,
@@ -948,6 +952,7 @@ impl<'a> Scene<'a> {
                 &attrs,
                 &escape_typst(&name),
             );
+            chart_comments::end(out);
         }
     }
 }

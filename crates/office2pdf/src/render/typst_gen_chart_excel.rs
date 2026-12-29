@@ -1726,6 +1726,9 @@ impl<'a> Legend<'a> {
                 x += column.unwrap_or_else(|| self.entry_room(entry) + space);
             }
         }
+        // The rows list the entries in order.
+        let shown: usize = self.rows.iter().map(Vec::len).sum();
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     /// Spread the entries over the box the file states: as many rows as it has
@@ -1781,6 +1784,7 @@ impl<'a> Legend<'a> {
             let x: f64 = stated.x + (at % columns) as f64 * column_w + lead;
             self.write_entry(out, chart, entry, (x, baseline(at / columns)), line, attrs);
         }
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     fn write_column(
@@ -1834,6 +1838,7 @@ impl<'a> Legend<'a> {
             self.write_entry(out, chart, entry, (x, baseline), line, attrs);
             y += self.entry_height(entry) * squeeze;
         }
+        Self::note_left_out(out, self.entries.iter().skip(shown));
     }
 
     /// From a key's middle down to its entry's baseline.
@@ -1888,6 +1893,7 @@ impl<'a> Legend<'a> {
                 ));
             }
         }
+        chart_comments::begin(out, Role::Legend, &entry.name);
         for (number, line) in entry.lines.iter().enumerate() {
             write_text(
                 out,
@@ -1901,6 +1907,14 @@ impl<'a> Legend<'a> {
                 attrs,
                 &escape_typst(line),
             );
+        }
+        chart_comments::end(out);
+    }
+
+    /// Say which `entries` the legend has no room for.
+    fn note_left_out<'e>(out: &mut String, entries: impl Iterator<Item = &'e LegendEntry>) {
+        for entry in entries {
+            chart_comments::left_out(out, Role::Legend, &entry.name);
         }
     }
 }
@@ -2393,7 +2407,11 @@ fn write_category_labels(
     on_top: bool,
 ) {
     let attrs: String = chart_category_text_attrs(chart);
+    note_skipped_categories(out, chart, |index| {
+        plan.labels.iter().any(|(shown, _)| *shown == index)
+    });
     for (index, lines) in &plan.labels {
+        begin_category(out, chart, *index);
         let half_w: f64 = if plan.turn.is_some() {
             0.0
         } else {
@@ -2454,6 +2472,7 @@ fn write_category_labels(
                     &escape_category_axis_label(label),
                 );
             }
+            chart_comments::end(out);
             continue;
         }
         for (number, line) in lines.iter().enumerate() {
@@ -2478,6 +2497,7 @@ fn write_category_labels(
                 &escape_category_axis_label(line),
             );
         }
+        chart_comments::end(out);
     }
 }
 
@@ -3460,7 +3480,9 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
         } else {
             side_label_step(details, &category_face, canvas.band())
         };
+        note_skipped_categories(out, chart, |index| index % step == 0);
         for (index, lines) in left_lines.iter().enumerate().step_by(step) {
+            begin_category(out, chart, index);
             let block_w: f64 = category_face.widest_seated(chart, lines);
             // Whole names share their slots, one over another if need be.
             let pitch: f64 = if details.whole_names {
@@ -3492,6 +3514,7 @@ pub(super) fn generate(out: &mut String, chart: &Chart, frame: (f64, f64)) {
                     &escape_category_axis_label(line),
                 );
             }
+            chart_comments::end(out);
         }
     }
     if let (Some(axis), Some(scale), Some(face)) =

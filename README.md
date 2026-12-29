@@ -151,6 +151,7 @@ office2pdf wide-sheet.xlsx --max-page-columns 0
 office2pdf wide-sheet.xlsx --max-page-columns 0 --skip-empty-pages --skip-empty-columns
 office2pdf filtered.xlsx --include-hidden-rows --include-hidden-columns
 office2pdf long-text.xlsx --print-full-cell-text
+office2pdf charts.pptx --chart-text-comments
 office2pdf document.docx --pdf-a
 office2pdf document.docx --pdf-a=a-3b
 office2pdf report.docx --font-path /usr/share/fonts/custom
@@ -336,9 +337,57 @@ Native Rust callers can use the same per-conversion path through
 | `--slide-date <WHEN>` | What PPTX date fields print: `export` (the date and time of the conversion, in UTC), `stored` (the text saved in the file) or a date such as `2026-12-16` or `2026-12-16T18:53:00` (default: `export`, as PowerPoint exports, or the time in `SOURCE_DATE_EPOCH` when that is set) |
 | `--straighten-wordart` | Print bent PPTX WordArt as ordinary straight text (default: bent, as PowerPoint exports) |
 | `--disable-text-effects` | For a PDF whose text is to be searched and redacted: print text without shadows, glows, soft edges, reflections, bevels, depth and bent outlines, which are pictures in the shape of the words (a soft edge of a whole group goes too if it holds text). Text that would be unseen without them prints in the colour of its outline or effect. A warning names the pages where some text still cannot be seen, or not all of it: transparent, covered by something drawn over it, or hard to tell from the colour behind it. Not covered: words inside pictures and the effects of those pictures. Effects of filled shapes stay. In Word files only old-style WordArt and watermarks print effects, and in Excel files no text does, but both get the warnings too. The server takes `?disable_text_effects=true`, but does not return warnings (default: with the effects, as PowerPoint and Word export) |
+| `--chart-text-comments` | For a PDF whose text is to be searched and redacted: add PDF comments with the whole names of PPTX, XLSX and DOCX charts where Office cuts them short or leaves them out for want of room. The page prints the same with or without them. See [Chart text comments](#chart-text-comments). The server takes `?chart_text_comments=true` (default: no comments) |
 | `--true-effect-colors` | Print PPTX glows and soft shadows in the colours the file states (default: with red and blue exchanged, as PowerPoint for Windows writes them to its PDFs) |
 | `--font-path <DIR>` | Additional font directory override (repeatable) |
 | `--no-font-index` | Read every installed font on each run (default: a saved font index is kept, see [Font index](#font-index)) |
+
+### Chart text comments
+
+Office shortens the names on a chart's axis or legend, or leaves some out, when
+there is no room for them. With `--chart-text-comments` the PDF looks the same
+but also holds those names, as comments (annotations) that a person can open
+and a program can read:
+
+- A name cut short has a comment over what shows of it, such as
+  `Full axis text: Contributions from the North`.
+- Names left out altogether share one comment over the other names of their
+  axis or legend, or over the chart if it shows none: `Full axis text, not
+  shown for lack of room:`, then one name to a line. A label left out of a
+  funnel's bar or a piece of a treemap, sunburst or map has a comment over that
+  bar or piece, or shares the chart's if that has no size.
+
+The wording says `axis`, `legend`, `series` (the names along the depth of a 3-D
+chart or in a data table) or `label`. Categories that the chart is set to skip count as left out.
+What the author hid or deleted gets no comment, nor do the dates that a date
+axis leaves out between others.
+
+Each comment is a `Square` annotation without a border, a colour or anything
+in its appearance, with the flags Print and Locked. It also has a private
+dictionary, `Office2PDF_ChartText`, which no other annotation has. Programs
+should rely on that and not on the wording:
+
+| Key | Value |
+|---|---|
+| `Type` | The name `Office2PDF_ChartText` |
+| `Version` | `1`. It changes if the meaning of a key does; new keys may come without that |
+| `Kind` | `Cut` for a name cut short, `Dropped` for names left out |
+| `Role` | `Category`, `Series`, `Legend` or `Label` |
+| `FullText` | An array of text strings: the whole name for `Cut`, one or more for `Dropped`. They are as the chart prints them, so in capitals where it sets its names in capitals |
+| `VisibleText` | `Cut` only: what the page shows of the name, without an ellipsis that is not the name's own |
+| `VisibleRanges` | `Cut` only: an array of integers, two for each part of the name that shows: its start and its end, which is not included. They count Unicode code points of `FullText`, from 0, and `VisibleText` is those parts one after another. Most often it is one part from 0, but not always, so read them all. It is missing if the letters on the page could not be told apart; take the whole label then |
+| `AddedEllipsis` | `Cut` only: `true` if the page shows an ellipsis (`…`) that is not in the name. It is in neither `VisibleText` nor `VisibleRanges` |
+| `Quad` | Eight numbers: the corners of the label or place, in points from the lower left corner of the page. For a turned label they turn with it: the start and end of its foot, then the end and start of its head. `Rect` is the upright box around it |
+
+The letters of `VisibleText` follow one another in the page's text in that
+order, inside `Quad`. White space may differ: a line break on the page can stand
+for a space. Where labels stand close or overlap, `Rect`, and sometimes `Quad`,
+also holds letters of the labels beside it, before or after these. On a chart
+that crosses pages, each page has a comment for its part of a name.
+
+The comments are made to the rules of the PDF/A levels, and a tagged PDF lists
+them in its structure. MuPDF, Poppler and the PDFKit of macOS draw nothing for
+them.
 
 ## Supported Formats
 

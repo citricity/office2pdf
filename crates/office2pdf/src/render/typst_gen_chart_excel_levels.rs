@@ -120,6 +120,7 @@ pub(super) fn write(
         rule(out, count, edge, next);
         for (first, end, name) in groups.into_iter().filter(|(_, _, name)| !name.is_empty()) {
             let middle: f64 = (along(first) + along(end)) / 2.0;
+            chart_comments::begin(out, Role::Category, name);
             if horizontal {
                 write_turned_text(
                     out,
@@ -141,6 +142,7 @@ pub(super) fn write(
                     &escape_category_axis_label(name),
                 );
             }
+            chart_comments::end(out);
         }
         edge = next;
     }
